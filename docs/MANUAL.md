@@ -498,7 +498,9 @@ kit's sounds. The throw track weaves only with throws. The conductor weaves too,
 
 **When it plays.** **KNOB 4** on the Weave page (PLAYS) sets when the weave plays. With **always**, the
 default, it plays as soon as it is set up. With **on WEAVE**, it plays only while the WEAVE track's key for that
-track is on, whether it's held, latched, or on its steps.
+track is on, whether it's held, latched, or on its steps. While a weave set to **always** is on, the line above
+the knobs names it beside the pattern, as in "P1 > woven T2 P5". Look there if some of a track's steps don't play.
+In large type, the Steps page doesn't show this line, so press **EDIT** to see it.
 
 **Play it.** For a weave set to PLAYS on WEAVE, turn **ALGORITHM** to WEAVE. White keys 1 to 10 are T1 to T8, COND
 and THROW. Hold one, and that track weaves for as long as you hold it. The key lights, and so does its box on the
@@ -924,9 +926,12 @@ The knobs after the dot are on a second Engine page. Turn **SELECT** to reach th
 - The **909 hat, open hat, ride and crash** are 9W9's cymbals. They play the samples the TR-909 plays its cymbals
   from (ER-99's, as 9W9 has them), with 9W9's knobs. pitch plays the sample slower or faster, up to two octaves each
   way, and decay sets how long it rings. As on the 909, both hats play the same sample. Give the hat and the open hat
-  the same choke group so that each cuts the other off. The samples live beside the firmware, not in it. The
-  installer writes them after an update, which takes a few seconds for about 70 KB. Until it has, these four models
-  are silent, and picking one says NO SAMPLES. Installing again from the site writes them.
+  the same choke group so that each cuts the other off. The samples live beside the firmware, not in it, with
+  jacquard's nine wavetables and the largest letters. The installer writes all of them after an update, which takes a
+  few seconds for about 90 KB. Until it has, these four models are silent, and picking one says NO SAMPLES. Jacquard's
+  tables play as a sine (**scan** turns it into a triangle), and its Engine page says "missing: reinstall". The largest
+  text and large type look rougher, and LARGE TYPE says "on: reinstall". Installing again from the site writes
+  everything that is missing.
 
 The x models and clang cost up to twice as much as a voice of a built-in model, and sophie and the 909 models up to
 three times as much. Even with a kit made of them, the busiest demo stays well within what the FM-1 can do.
@@ -1058,7 +1063,7 @@ filter, inserts and LFO shape the sound as they do for any engine. There are eig
 
 ### Slice
 
-The **slice** engine cuts a loop, such as a break, into even slices and plays one slice per note. The sample's
+The **slice** engine cuts a loop, such as a break, into slices and plays one slice per note. The sample's
 root note plays slice 1, the next note up plays slice 2, and so on. After the last slice, it wraps round to the
 first. With eight slices, F3 to C4 play slices 1 to 8, and C#4 plays slice 1 again. Below the root, the notes
 count back from the last slice. With the keys at their own octave, F3 (the lowest key) plays slice 1 of a factory
@@ -1068,9 +1073,49 @@ bar. Or build a new beat from its pieces, in any order, with repeats and gaps. I
 | Knob | What it does |
 | --- | --- |
 | sample | Picks the loop: the factory break, or one of yours. |
-| slices | Cuts it into 4, 8, 16 or 32 even slices. |
+| slices | Cuts it into 4, 8, 16 or 32 even slices. Choose custom to use slice points of your own: the track's, if you edited them on the FM-1, or else the sample's. If there are none, you get 8 even slices. |
 | pitch | Moves it up to 24 semitones either way. Down, a slice plays slower and runs longer than its place. Up, it plays faster and shorter. |
 | gate | Sets how much of each slice plays, all of it at 100 %. Both ends get a short fade, so a cut never clicks. |
+
+With **slices** on custom, press **EDIT** and turn **SELECT** once to open the Slices page, and edit the slices there:
+
+- Press a key to play its slice and select it. To select a slice without playing it, turn **KNOB 1** or **PRESETS**.
+- Turn **KNOB 2** to move the slice's start, and **KNOB 3** to move it in the smallest steps. **KNOB 4** zooms in, up to
+  x16. Press the key again to hear the change: a slice that's playing keeps the start and end it began with.
+- Hold a slice's key and press **OCT+** to split the slice in half, or **OCT-** to remove its start. The slice before
+  it then plays on through its sound.
+- Press **SEL** for a list: ADD POINT and REMOVE POINT do the same for the selected slice. START FROM makes 4, 8, 16 or
+  32 even slices (turn **ALGORITHM** to choose). USE SAMPLE'S POINTS goes back to the sample's own points, or to 8 even
+  slices if it has none.
+- Hold **HOME** and turn **KNOB 2** or **KNOB 3** to put the start back where the sample has it. This works while the
+  number of slices is the same, and there's room for it between its neighbors.
+
+Hold **HOME** and press **REC** to undo an edit, or **PLAY** to redo it. Your edits belong to the track and are saved
+with the project. The sample and the other tracks stay as they are. Adding or removing a slice renumbers the ones after
+it, and your patterns don't follow, so do that first and then make the pattern. Moving a start doesn't renumber
+anything, so you can do it while the pattern plays. Nothing before slice 1's start plays, so move it to skip silence
+or a pickup. To move it, use 31 slices or fewer. With 32, slice 1 starts at the beginning of the sample. Each slice is
+at least 64 samples long. Each track with slices of its own uses one of the project's 96 parameter lock lanes. The edits
+are for one sample: choose another, and the track plays that one's points until you choose the first again.
+
+<img src="img/screen-slices.png" width="240" alt="The Slices page on T3 slice: the classic break's waveform, slice 5 of 7 selected and playing; knobs slice, start, fine and zoom" title="Slices">
+
+You can also make slice points for the sample itself, which every track then starts with. Open [the samples page](https://charlesvestal.github.io/fm1-loom/samples/) in Chrome
+or Edge, press Connect, and press Edit slices on a sample. Click the waveform to add a point, and drag a point to move
+it. You can also press Start from 4, 8, 16 or 32 to begin with even slices, Add point to split the chosen slice in half,
+Remove point to take one away, and Clear to remove them all. Press Play slice to hear the chosen slice in the browser.
+On the keyboard, Tab reaches the points as one control. Use the up and down arrows to choose a slice and the left and
+right arrows to move its point. Hold Shift and press an arrow to move it further, use Home and End to move it as far as
+its neighbors allow, and press Delete or Backspace to remove it. On this page, slice 1 always starts at the beginning of the sample,
+so its point does not move. Start from and Clear have no undo, but nothing on the FM-1 changes until you press Send, and
+Discard changes reads the samples from the FM-1 again.
+
+After Send, turn **slices** to custom on a track with the slice engine. If you add four points, the
+sample plays as five slices, and the notes wrap after the last one. An LFO on **slices** does not change the slices while custom is selected. LOOM-8 0.20.3
+and earlier ignore the points, those you edit on the FM-1 too, and cut evenly. If you save a project there, its edited slices are lost. Sending the samples again with an older copy of the samples page or
+`loom_samples.py` loses the points.
+
+<img src="img/screen-custom-slices.png" width="240" alt="Engine on T3 slice: the classic break&#x27;s waveform cut in seven slices at points of its own, slice 5 playing; knobs sample classic, slices custom, pitch 0 st, gate 100 %" title="Custom slices">
 
 A loop that knows how many bars it lasts follows the tempo, so its bars last as many bars of the song. A factory
 break plays slower at a slower tempo, with each slice still on its steps, and the pitch knob works on top of
@@ -1113,6 +1158,7 @@ the FM-1. From there you can:
 - replace a sample by dropping a file on it
 - rename, move up or down, or remove samples
 - set each sample's root note and, for a loop, its bars
+- set where the slice engine cuts a sample, with Edit slices (see [Slice](#slice))
 
 Then press Send. The samples already on the FM-1 are kept exactly as they were. Use Quality to pick the rate new
 samples are stored at. On auto, it picks the best rate at which everything fits.
@@ -1136,7 +1182,11 @@ evens out its peak level.
 - A loop stored in the WAV is kept.
 - `@BARS` marks the file as a loop of that many bars (1 to 16), for the slice engine. The loop then follows the
   tempo, and its root (slice 1) is F3 unless `:ROOT` says otherwise. The tool prints the tempo the loop has at its
-  own speed. Trim the loop to exactly its bars first, because the slices are even cuts of the whole file.
+  own speed. Trim the loop to exactly its bars first, because even slices are cut from
+  the whole file.
+
+The tool keeps the slice points of samples it reads back, such as those in `bank:FILE.bin` or a backup you restore,
+and of the samples already on the FM-1 when `factory` adds LOOM-8's sounds. It cannot make points: use the samples page.
 
 **How much fits.** The bank holds 200 KB of sound. Each sample keeps its own rate, and a lower rate fits more:
 
@@ -2011,7 +2061,7 @@ Use the export page to make a WAV file of a project's song, or of one of its sce
 Save backup in the emulator. Or read it straight from the FM-1: connect it by USB, and press **Read from the FM-1**
 in Chrome or Edge. That reads the projects, the presets and the samples, and changes nothing on the FM-1. The
 samples take the longest, up to a minute. LOOM-8 can keep playing, but stop it first if you have changes that
-aren't saved yet, so they're in the export too. Then pick the project and what to play, and press **Export**. Your browser plays it faster than real time, so you don't need the FM-1 for it. The file is
+aren't saved yet, so they're in the export too. Then pick the project and what to play, and press **Export**. Once through a scene is as long as its longest track that plays. Your browser plays it faster than real time, so you don't need the FM-1 for it. The file is
 16-bit, 44.1 kHz stereo, at the level LOOM-8 sends to USB audio, and it goes on after the music until the reverb
 and the echoes fade out. Every voice sounds in the file, so a busy song can sound fuller than it does on the FM-1.
 
@@ -2035,6 +2085,7 @@ master.wav. A muted track's file is silent. These are the tracks LOOM-8 sends ov
 | EDIT | Engine | the engine's four | | | | play |
 | EDIT, SELECT | Play | mode | porta | bend | octave | play |
 | EDIT, SELECT twice | Play 2 | | | low cut | volume | play |
+| EDIT, SELECT (slice, slices on custom) | Slices | slice | start | fine | zoom | play |
 | EDIT, SELECT (rayon) | Sub | fall | floor | keyscale | | play |
 | EDIT, SELECT twice (rayon) | Ops | ops | ratio | depth | feedback | play |
 | EDIT, SELECT (acid) | Sub | drive | type | shaper | | play |

@@ -3535,6 +3535,197 @@ static void t_mod_glide(void)
     }
     printf("ok %s\n", cur);
 }
+/* a slice track's slices: custom only from the knob or a step's own lock. Lanes left from another engine's KNOB 2:
+ * a MOD lane on or gliding past its value (4) and a shaped pattern's ramp past it send 32's (3); a lock of custom, and
+ * a ramp from or to one, and any other engine, send 4 */
+static int locks_of(int trk, int param, int v)
+{
+    int n = 0;
+    for (int i = 0; i < nev; i++)
+        n += ev[i].kind == E_LOCK && ev[i].trk == trk && ev[i].a == param && ev[i].b == v;
+    return n;
+}
+static void t_slice_custom_lanes(void)
+{
+    int k, e, at4 = 0;
+    cur = "slice custom lanes";
+    for (e = 1; e >= 0; e--) {                   /* 1 knit, then 0 slice */
+        reset();
+        par[0][TP_ENGINE] = e ? EG_KNIT : EG_SLICE;
+        k = mod_lane(0, 4, TS_16, 0, 0, TP_E2, 1);
+        P.lane[k].val[0] = 0;
+        P.lane[k].val[1] = 20;
+        P.lane[k].val[2] = SL_CUSTOM;
+        start();
+        mrun(3 * BAR);
+        CHECK(locks_of(0, TP_E2, 5) >= 1 && (locks_of(0, TP_E2, SL_CUSTOM) > 0) == e);
+        stop();
+        reset();                                 /* a pattern's lanes: a ramp 0 to 20 and back */
+        par[0][TP_ENGINE] = e ? EG_KNIT : EG_SLICE;
+        P.pat[0][0].shape = 100;
+        k = lane_alloc(P.lane, 0, 0, TP_E2);
+        P.lane[k].val[0] = 0;
+        P.lane[k].val[8] = 20;
+        start();
+        mrun(2 * BAR);
+        CHECK(locks_of(0, TP_E2, 5) >= 1 && (locks_of(0, TP_E2, SL_CUSTOM) > 0) == e);
+        at4 = 0;                                 /* (each engine's own moment: the first lock at custom's number or past it;
+                                                  * the sequencer sends the ramp as it is, the synth clamps it) */
+        for (k = 0; k < nev && !at4; k++)
+            if (ev[k].kind == E_LOCK && ev[k].trk == 0 && ev[k].a == TP_E2 && ev[k].b >= SL_CUSTOM)
+                at4 = (int)ev[k].t;
+        CHECK(at4 > 0 && lock_val(0, TP_E2, (uint32_t)at4 - 1u) == SL_CUSTOM - 1 &&   /* (3 until then) */
+              lock_val(0, TP_E2, (uint32_t)at4) >= SL_CUSTOM && (e ? lock_val(0, TP_E2, (uint32_t)at4) == SL_CUSTOM : 1));
+        stop();
+        reset();                                 /* a ramp that ends on custom's lock: it arrives there, not before */
+        par[0][TP_ENGINE] = e ? EG_KNIT : EG_SLICE;
+        P.pat[0][0].shape = 100;
+        k = lane_alloc(P.lane, 0, 0, TP_E2);
+        P.lane[k].val[0] = 0;
+        P.lane[k].val[8] = SL_CUSTOM;
+        st(0, 8)->comp = SC_SKIP_LOCK;           /* (its locks skipped on the first pass: the ramp's end sends it) */
+        st(0, 8)->cval = SK_VAL(1, 0);
+        start();
+        mrun_to(BAR / 2 - 600);
+        CHECK(lock_val(0, TP_E2, now) == SL_CUSTOM - 1 && !locks_of(0, TP_E2, SL_CUSTOM));
+        mrun_to(BAR / 2 + 600);              /* (a ramp moves at a block's start) */
+        CHECK(lock_val(0, TP_E2, now) == SL_CUSTOM);
+        stop();
+        reset();                                 /* custom's own lock, shaped: as it was */
+        par[0][TP_ENGINE] = e ? EG_KNIT : EG_SLICE;
+        P.pat[0][0].shape = 100;
+        k = lane_alloc(P.lane, 0, 0, TP_E2);
+        P.lane[k].val[0] = SL_CUSTOM;
+        P.lane[k].val[8] = 0;
+        start();
+        mrun(BAR / 2);
+        CHECK(lock_val(0, TP_E2, 0) == SL_CUSTOM && lock_val(0, TP_E2, BAR / 16) == SL_CUSTOM);
+        mrun_to(BAR + 100);
+        CHECK(lock_val(0, TP_E2, BAR + 100) == SL_CUSTOM);
+        stop();
+    }
+    printf("ok %s\n", cur);
+}
+/* a track's slice points (pattern.h LANE_CUTS) are in the pool and nothing here plays or edits them: every lane helper
+ * over every track, pattern, step and MOD pattern; the sequencer with them beside locks and a MOD lane; a slot going
+ * from a lock to points and back, with another generation and (a project loaded) with the same one */
+static int cuts_lane(int trk, uint8_t v)
+{
+    int k = lane_alloc(P.lane, (int)LANE_CUTS + trk, 0, LANE_CUT);
+    for (int i = 0; i < NSTEP; i++)
+        P.lane[k].val[i] = (uint8_t)(v + i);
+    return k;
+}
+static int far_locks(void)                       /* locks sent to no parameter of no track */
+{
+    int n = 0;
+    for (int i = 0; i < nev; i++)
+        n += ev[i].kind == E_LOCK && (ev[i].trk > MODT_MST || ev[i].a >= NTP);
+    return n;
+}
+static void t_cuts_lanes(void)
+{
+    static lane_t was[NLANE];
+    uint8_t ix[NMODL];
+    int k, n;
+    cur = "slice points' lanes";
+    reset();
+    for (k = 0; k < NTRK; k++)
+        CHECK(cuts_lane(k, (uint8_t)k) == k && lane_is_cuts(&P.lane[k]) && !lane_is_mod(&P.lane[k]));
+    CHECK(lane_count(P.lane) == NTRK && lane_alloc(P.lane, (int)LANE_CUTS + 3, 0, LANE_CUT) == 3);
+    P.lane[NTRK].trk = LANE_CUTS + NTRK;         /* past the tracks, another pattern, another parameter: none */
+    P.lane[NTRK].param = LANE_CUT;
+    CHECK(!lane_is_cuts(&P.lane[NTRK]));
+    P.lane[NTRK].trk = LANE_CUTS, P.lane[NTRK].pat = 1;
+    CHECK(!lane_is_cuts(&P.lane[NTRK]));
+    P.lane[NTRK].pat = 0, P.lane[NTRK].param = LANE_POOL;
+    CHECK(!lane_is_cuts(&P.lane[NTRK]));
+    for (k = 0; k < NLANE; k++)
+        was[k] = P.lane[k];
+    for (int t = 0; t < NALLTRK + 2; t++)
+        for (int pt = 0; pt < NPATT; pt++) {
+            for (int s = 0; s < NSTEP; s++) {
+                CHECK(!step_has_lock(P.lane, t, pt, s) && !step_tune(P.lane, t, pt, s));
+                for (int snd = 0; snd < NDRUM; snd++)
+                    CHECK(step_tune_own(P.lane, t, pt, s, snd) == LOCK_NONE && !step_vel(P.lane, t, pt, s, snd) &&
+                          !step_hit(&P, t, pt, s, snd));
+                step_clear_locks(P.lane, t, pt, s);
+            }
+            CHECK(!lane_pool_get(P.lane, t, pt) && lane_find(P.lane, t, pt, LANE_CUT) < 0);
+            pattern_clear_locks(P.lane, t, pt);
+            lane_pool_set(P.lane, t, pt, 0);
+            lane_pool_free(P.lane, t);
+            CHECK(!mod_lanes(P.lane, pt, ix));
+            for (int p = 0; p < NTP; p++)
+                CHECK(mod_lane_find(P.lane, pt, t, p) < 0);
+            CHECK(mod_lane_find(P.lane, pt, t, LANE_CUT) < 0);
+        }
+    CHECK(!memcmp(was, P.lane, sizeof was));
+    for (k = 8; k < NLANE; k++)
+        lane_alloc(P.lane, 0, k & 7, k);
+    CHECK(lane_count(P.lane) == NLANE && lane_alloc(P.lane, 1, 0, TP_CUT) < 0);
+    patterns_init(&P);
+    CHECK(!lane_count(P.lane));
+
+    reset();                                     /* playing: points on every track, a lock and a MOD lane */
+    for (k = 0; k < NTRK; k++) {
+        cuts_lane(k, (uint8_t)(k + 1));
+        st(k, 0)->note[0] = 60;
+        st(k, 0)->vel = 100;
+    }
+    P.pat[0][0].shape = 100;
+    k = lane_alloc(P.lane, 0, 0, TP_CUT);
+    P.lane[k].val[0] = 30;
+    P.lane[k].val[8] = 90;
+    k = mod_lane(0, 4, TS_16, 1, 1, TP_RES, 1);
+    P.lane[k].val[0] = 10;
+    P.lane[k].val[2] = 90;
+    for (k = 0; k < NLANE; k++)
+        was[k] = P.lane[k];
+    start();
+    mrun(2 * BAR);
+    seq_mod_hand(&S, 1, TP_RES);
+    mrun(BAR);
+    stop();
+    mrun(BAR / 16);
+    for (k = n = 0; k < nev; k++)
+        n += ev[k].kind == E_LOCK;
+    CHECK(n > 8 && !far_locks() && !memcmp(was, P.lane, sizeof was));
+    for (k = 0; k < NTRK; k++)
+        CHECK(S.lrt[k].applied == LOCK_NONE && !S.lrt[k].ramp);
+
+    for (int same = 0; same < 2; same++)         /* a lock's slot becomes points: 0 cleared and allocated between two
+                                                  * blocks, 1 replaced with the same generation (a project loaded) */
+        for (int how = 0; how < 2; how++) {      /* 0 found while playing, 1 at the stop */
+            reset();
+            k = lane_alloc(P.lane, 2, 0, TP_CUT);
+            P.lane[k].val[0] = 30;
+            st(2, 0)->note[0] = 60;
+            st(2, 0)->vel = 100;
+            start();
+            mrun(BAR / 4);
+            CHECK(lock_val(2, TP_CUT, now) == 30);
+            n = P.lane[k].gen;
+            lane_clear(P.lane, k);
+            CHECK(cuts_lane(2, 1) == k && P.lane[k].gen != (uint8_t)n);
+            if (same)
+                P.lane[k].gen = (uint8_t)n;
+            if (how)
+                stop();
+            mrun(BAR / 4);
+            CHECK(lock_val(2, TP_CUT, now) == LOCK_NONE && !far_locks() && S.lrt[k].applied == LOCK_NONE);
+            if (!how) {                          /* and back: the slot's new lock plays */
+                n = P.lane[k].gen;
+                lane_clear(P.lane, k);
+                CHECK(lane_alloc(P.lane, 2, 0, TP_RES) == k && P.lane[k].gen != (uint8_t)n);
+                P.lane[k].val[0] = 44;
+                mrun(BAR);
+                CHECK(lock_val(2, TP_RES, now) == 44 && !far_locks());
+                stop();
+            }
+        }
+    printf("ok %s\n", cur);
+}
 static void t_mod_step(void)
 {
     int k;
@@ -3807,6 +3998,8 @@ static void t_mod_master(void)
 int main(void)
 {
     t_mod_glide();
+    t_slice_custom_lanes();
+    t_cuts_lanes();
     t_mod_step();
     t_mod_before_first();
     t_mod_hand();

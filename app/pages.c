@@ -47,12 +47,7 @@ static void theme_step(int d)
     proj.rsv[1] = (uint8_t)(THEME_SET | (proj.rsv[1] & THEME_SET ? proj.rsv[1] & LARGE_TYPE : 0u) |
                             (uint32_t)(theme_ix() + (int)NTHEMES + d) % NTHEMES);
 }
-#if FM1B_MIRROR                                  /* the demo build (the live mirror): no large type, its ~10 KB of code
-                                                      * for the mirror's; the setting is kept, not shown */
-static int large_type(void) { return 0; }
-#else
 static int large_type(void) { return (proj.rsv[1] & (THEME_SET | LARGE_TYPE)) == (THEME_SET | LARGE_TYPE); }
-#endif
 static void large_type_set(int on)
 {
     proj.rsv[1] = (uint8_t)(THEME_SET | (on ? LARGE_TYPE : 0u) | (uint32_t)theme_ix());
@@ -307,6 +302,14 @@ static struct {
     uint8_t mpick_t, mpick_p, mpick_k;               /* its SEL list's ADD LANE: the track (T1-T8, FX I, FX II, the
                                                       * master), its page (of mod_pages), its knob */
     uint8_t glo_pg;                                  /* the GLO page last visited (GLO opens it again; 0: Mix) */
+    uint32_t sl_keys;                                /* Slices: the keys held that select (bit k) */
+    uint8_t sl_k, sl_zoom, sl_start;                 /* its slice selected (from 0: one for every track, as dsound; past
+                                                      * the last it is the last, sl_now), its picture x1 << sl_zoom,
+                                                      * START FROM's choice (4 << sl_start) */
+    uint8_t sl_new, sl_last;                         /* a key pressed, its slice to be selected once it has played (its
+                                                      * number + 1), and the key whose slice is selected (+ 1; 0: not a
+                                                      * key's) */
+    uint8_t sl_on, sl_fixed;                         /* the page was there the last time; slice 1's "fixed" said */
     uint8_t cat_k, cat_n;                            /* the centre catch: the knob holding at the centre + 1, the
                                                       * detents it still holds for (centre_catch) */
 } ui;
@@ -326,7 +329,8 @@ enum { A_CLEAR_NOTES, A_CLEAR_LOCKS, A_CLEAR_BOTH, A_COPY_PAT, A_PASTE_PAT, A_RO
        A_SHIFT, A_LARGE_TYPE, A_CC_IN, A_MOD_VIEW, A_CPU, A_PROJ1, A_PROJ2, A_PROJ3,
        A_MOD_LANE, A_MOD_REMOVE, A_MOD_CLEAR, A_MOD_TRK, A_MOD_PG, A_MOD_KNOB, A_MOD_ADD, A_MOD_LEARN,
        A_MOD_KIND, A_MOD_TTRK, A_MOD_TPG, A_MOD_TKNOB, A_MOD_TLEARN, A_GO_FX1, A_GO_FX2, A_K1LEVEL, A_KSWTO, A_SLOT_X1, A_SLOT_X2, A_SLOT_X3, A_SLOT_X4,
-       A_ME_TGT1, A_ME_SUS1, A_ME_LOOP1, A_ME_TGT2, A_ME_SUS2, A_ME_LOOP2, NACTIONS };   /* (A_ME_*: the mod envelopes' rows,
+       A_ME_TGT1, A_ME_SUS1, A_ME_LOOP1, A_ME_TGT2, A_ME_SUS2, A_ME_LOOP2,
+       A_SL_ADD, A_SL_REMOVE, A_SL_START, A_SL_SAMPLE, NACTIONS };   /* (A_ME_*: the mod envelopes' rows,
                                                      * set as A_SLOT_X* are) */   /* (A_SLOT_X*: a slot page's
                                                      * extras; A_GO_FX*: Sends' way to GLO's FX I, FX II) */
 static const char *const ACTION_NAME[NACTIONS] = {
@@ -342,13 +346,14 @@ static const char *const ACTION_NAME[NACTIONS] = {
     "COPY SCENE", "PASTE SCENE", "DUPLICATE SLOT", "KIT FILTER", "SHIFT NOTES", "LARGE TYPE", "CC IN",
     "MOD VIEW", "CPU", "PROJ 1", "PROJ 2", "PROJ 3", "LANE", "REMOVE LANE", "CLEAR LANE", "TRACK", "PAGE", "KNOB",
     "ADD LANE", "LEARN", "SHAPE", "TARGET TRACK", "TARGET PAGE", "TARGET KNOB", "LEARN TARGET", "FX I", "FX II", "OSC 1 LEVEL", "SWEEP TO", "EXTRA 1", "EXTRA 2", "EXTRA 3", "EXTRA 4",
-    "TARGET", "RELEASE", "LOOP", "TARGET", "RELEASE", "LOOP"};
+    "TARGET", "RELEASE", "LOOP", "TARGET", "RELEASE", "LOOP", "ADD POINT", "REMOVE POINT", "START FROM",
+    "USE SAMPLE'S POINTS"};
 _Static_assert(NPROJ == 3, "GLO's list: an action a slot (A_PROJ1..A_PROJ3)");
 static const char *const CLEAR_WHAT[3] = {"notes", "locks", "notes and locks"};
 /* a pick ALGORITHM sets at once (a setting: SEL only leaves the list), as against a choice SEL then carries out */
 static int pick_sets(int a)
 {
-    if (a >= A_SLOT_X1)                              /* (a slot's extras: the last actions, out of the switch's
+    if (a >= A_SLOT_X1 && a < A_SL_ADD)              /* (a slot's extras, the mod envelopes': out of the switch's
                                                       * table) */
         return 1;
     switch (a) {
@@ -379,8 +384,9 @@ static struct {
 } lst LOOM_CR;
 
 /* the undo: one stage, whatever was changed last (HOME + REC swaps it back, HOME + PLAY swaps again: redo): a
- * pattern with its locks, a track's sound (or T2-T8 at once), the master, or the arrangement (song, scenes, weave) */
-enum { U_PAT, U_SOUND, U_MASTER, U_ARR };
+ * pattern with its locks, a track's sound (or T2-T8 at once), the master, the arrangement (song, scenes, weave), or a
+ * track's slice points */
+enum { U_PAT, U_SOUND, U_MASTER, U_ARR, U_CUTS };
 #define UNDO_LANES 13                     /* (a pattern's 12 locks and its random pool) */
 static struct {
     uint8_t valid, redo, kind, trk, n, pt, nl, rsv;
@@ -388,6 +394,8 @@ static struct {
     union {
         struct { tpat_t pat; lane_t lane[UNDO_LANES]; } p;
         trk_t s[NTRK - 1];
+        struct { trk_t s; cuts_t cut; } sc;          /* U_CUTS: cut, a track's points (v[0] 0: none). PASTE SOUND's
+                                                      * U_SOUND (nl 1): its sound and them */
         uint8_t master[NMS];
         struct { song_t song; scene_t scene[NSCENE]; wvpat_t weave[NPATT]; } a;
     } u;
@@ -400,6 +408,10 @@ static uint8_t snd_clip, key_clip, key_clip_k, scene_clip;   /* COPY SOUND (the 
                                                  * its key), COPY SCENE (the scene + 1): read at PASTE, as above */
 
 /* ---------------------------------------------------------- helpers --- */
+static int smp_index(const uint8_t *p)               /* its sample (TP_E1), past the last: the last, as the engine plays */
+{
+    return p[TP_E1] < smp_slots() ? p[TP_E1] : smp_slots() - 1;
+}
 static char *num_s(uint32_t v, char *b)
 {
     char t[12];
@@ -510,7 +522,7 @@ static void text_r(int32_t xr, int32_t y, const felucca_font_t *f, const char *s
 }
 static int32_t cap_y(int32_t top, int32_t h, const felucca_font_t *f)
 {
-    int32_t c2 = f == &FONT_L ? 28 : f == &FONT_M ? 21 : 14;
+    int32_t c2 = f == &FONT_L ? 28 : f == &FONT_M ? 21 : f->data ? 14 : 2 * f->base - 15;   /* (large type's) */
     return (2 * top + h - 1 - c2) >> 1;
 }
 static int32_t text_fit(int32_t x, int32_t y, const felucca_font_t *f, const char *s, int32_t w, uint16_t c)
@@ -520,13 +532,16 @@ static int32_t text_fit(int32_t x, int32_t y, const felucca_font_t *f, const cha
     for (n = 0; n < sizeof b - 1u && s[n]; n++)
         b[n] = s[n];
     b[n] = 0;
+    loom_track |= lt_on && text_w(f, b) > w;         /* (large type: too wide, the letters 1 px closer first) */
     while (n && text_w(f, b) > w)
         b[--n] = 0;
 #ifdef GFX_AUDIT
     if (s[n])                                        /* (the layout audit: a text cut to fit is cut off on the screen) */
         ga_report("CUT TO FIT", s, b, x, y + cv_oy);
 #endif
-    return cv_text(x, y, f, b, c);
+    x = cv_text(x, y, f, b, c);
+    loom_track = 0;
+    return x;
 }
 static uint32_t s_find_sp(const char *s)            /* the first space's place (the end: none) */
 {
@@ -548,7 +563,7 @@ static int32_t pill_o(int32_t x, int32_t y, int32_t w, const char *s, uint16_t c
         w = text_w(&FONT_S, s) + 16;
     cv_round(x, y, w, 20, 6, c);
     cv_round(x + 1, y + 1, w - 2, 18, 5, K_BG);
-    text_c(x + w / 2, y + 2, &FONT_S, s, fg);
+    text_c(x + w / 2, cap_y(y, 20, &FONT_S), &FONT_S, s, fg);
     return x + w;
 }
 static int32_t wrap_do(int32_t x, int32_t y, int32_t w, const felucca_font_t *f, const char *s, uint16_t c, int draw)
@@ -630,6 +645,7 @@ static const bands_t BANDS[3] = {{24, 24, 120, 144, 14, 158, 50, 208, 224},
                                  {30, 30, 82, 112, 24, 136, 72, 208, 224},
                                  {30, 30, 98, 128, 24, 152, 72, 224, 224}};   /* (large, Steps: one hint row) */
 static const bands_t *band = &BANDS[0];
+static uint8_t large_on;                             /* the band is not BANDS[0] (a byte: 400 B smaller than comparing) */
 #define HDR_H (band->hdr_h)
 #define MAIN_Y (band->main_y)
 #define MAIN_H (band->main_h)
@@ -639,14 +655,10 @@ static const bands_t *band = &BANDS[0];
 #define KNB_H (band->knb_h)
 #define ENC_Y (band->enc_y)
 #define FOOT_Y (band->foot_y)
-#if FM1B_MIRROR
-#define LARGE 0                                      /* (the demo build: none, large_type) */
-#else
-#define LARGE (band != &BANDS[0])                    /* large type on (its faces there: gfx_loom.c lt_on) */
-#endif
+#define LARGE large_on                               /* large type on (gfx_loom.c lt_on) */
 #define PIC_H (MAIN_H - 32)                          /* an engine's picture under its name (88 today) */
 #define LY(a, b) (LARGE ? (b) : (a))                 /* a coordinate today, in large type */
-#define MY(y) (LARGE ? (y) * MAIN_H / 120 : (y))     /* a y in the main band, scaled to large type's shorter band */
+#define MY(y) (LARGE ? (y) * 82 / 120 : (y))       /* a y in the main band, scaled to large type's shorter band */
 #define F_CAP (&LFONT_XS)                            /* a page's explanation ("tracks that follow"): small in large type
                                                       * too, as the hints */
 enum { AL_INFO, AL_DONE, AL_UNDO, AL_REDO, AL_ASK, AL_NO };
@@ -666,6 +678,31 @@ static int is_lace(int t) { return t < NTRK && proj.trk[t].par[TP_ENGINE] == EG_
 static int is_tartan(int t) { return t < NTRK && proj.trk[t].par[TP_ENGINE] == EG_TARTAN; }
 static int is_acid(int t) { return t < NTRK && proj.trk[t].par[TP_ENGINE] == EG_ACID; }   /* (its 303's own envelope:
                                                                                          * no Filter env page) */
+/* the Slices page (P_SUB on a slice track), there while its SLICES knob is custom (never a lock's or an LFO's: not a
+ * lock editor's page either). Its sample (0: none, or too short for two slices: no edits), the points in effect at
+ * custom, how many slices and the one selected (from 0) */
+static int slices_on(int t)
+{
+    return t < NTRK && proj.trk[t].par[TP_ENGINE] == EG_SLICE && proj.trk[t].par[TP_E2] == SL_CUSTOM && !ui.lockpg;
+}
+static int sl_page(void) { return ui.page == P_SUB && slices_on(sel_trk()); }
+static const smp_t *cuts_smp(int trk)
+{
+    const smp_t *sm = trk >= 0 && trk < NTRK && proj.trk[trk].par[TP_ENGINE] == EG_SLICE ? smp_get(smp_index(proj.trk[trk].par)) : 0;
+    return sm && sm->n >= 2u * SMP_CUT_MIN ? sm : 0;
+}
+#define SL_ZOOM 4                                    /* x1 << 4 at most */
+typedef struct { const smp_t *s; smp_pts_t pt; int n, k, from; } sl_t;
+static int sl_now(sl_t *v)                           /* 0: no such sample */
+{
+    v->s = cuts_smp(sel_trk());
+    if (!v->s)
+        return 0;
+    v->pt = engine_cuts_pts(sel_trk(), v->s, &v->from);
+    v->n = sl_slices(v->pt, SL_CUSTOM);
+    v->k = ui.sl_k < v->n ? ui.sl_k : v->n - 1;
+    return 1;
+}
 /* a page's name: a drum track's Play page is its Key page, its Filter env page the kit's envelope */
 static const char *page_name_of(int p, int trk)
 {
@@ -683,6 +720,8 @@ static const char *page_name_of(int p, int trk)
         return "Players 3";                          /* (the arp's page 3 is Hold) */
     if (trk < NTRK && p == P_SUB && proj.trk[trk].par[TP_ENGINE] == EG_SAMPLE)
         return "Loop";
+    if (slices_on(trk) && p == P_SUB)
+        return "Slices";
     if (is_knit(trk) && p == P_SUB)                  /* (not "Mix": GLO's Mix is the track's sends, pan, level) */
         return "Levels";
     if (is_rayon(trk) && p == P_KMOD)                /* (knit's Mod page's place: rayon's ops 3 and 4) */
@@ -786,7 +825,7 @@ static int x_page(int t)                             /* the engine has a second 
     return e == EG_RAYON || e == EG_KNIT || e == EG_MIDI || e == EG_ACID || e == EG_TULLE || e == EG_LACE ||
            e == EG_TARTAN || (e == EG_SAMPLE && (m == SM_LOOP || m == SM_PINGPONG)) ||   /* (the
                                                                                      * sample's loop page: looping) */
-           kit_x_page(t);
+           slices_on(t) || kit_x_page(t);
 }
 static int group_n(int g)
 {
@@ -824,6 +863,11 @@ static int wv_pat(int t) { return proj.trk[t].rsv[1] % NPATT; }
 static int wv_rule(int t) { return proj.trk[t].rsv[2] % NWV; }
 static int wv_cued(int t) { return proj.trk[t].rsv[3] & 1u; }   /* PLAYS: 0 always, 1 only on the WEAVE track */
 static int wv_kind(int t) { return t == AUX_PUNCH ? WK_FX : is_drum(t) ? WK_KIT : WK_MEL; }
+/* "T2 P5": track t's pattern p (0-based); its end */
+static __attribute__((noinline)) char *trk_pat(char *o, int t, int p)
+{
+    return num_s((uint32_t)p + 1u, s_cat(s_cat(o, TRACK_NAME[t]), " P"));
+}
 static int grp_page(int g, int i)
 {
     if ((PAGE_BTN[g].btn == B_ENV || PAGE_BTN[g].btn == B_LFO) && is_midi(sel_trk()))
@@ -950,7 +994,7 @@ static int tp_page_param(int p, int k, int trk)
         if (p == P_PLAY2)                            /* (a kit has no octave page: the key's sends, as FX's Sends) */
             return k < 2 ? TP_DRUM(key, DP_SEND1 + k) : -1;
     }
-    if (p == P_SUB && !x_page(trk))
+    if (p == P_SUB && (!x_page(trk) || slices_on(trk)))   /* (the Slices page's are the track's points: sl_knobs) */
         return -1;
     if (is_midi(trk) && (p == P_PLAY || p == P_PLAY2)) {   /* MIDI's as they were: volume on Play, the octave alone */
         static const int8_t MP[2][4] = {{TP_VMODE, TP_PORTA, TP_BEND, TP_VOLUME}, {TP_OCT, -1, -1, -1}};
@@ -1197,7 +1241,7 @@ static void draw_header(void)
         alert_box(no ? AL_NO : ui.msg_kind);
         {   /* (large type: a long first part a size down, the second after it as room allows) */
             const felucca_font_t *mf = LARGE && text_w(&FONT_B, ui.msg[0]) > 140 ? &LFONT_B : &FONT_B;
-            x = cv_text(AL_X, LARGE ? cap_y(0, HDR_H, mf) : 4, mf, ui.msg[0], K_TEXT);
+            x = cv_text(AL_X, cap_y(0, HDR_H, mf), mf, ui.msg[0], K_TEXT);
         }
         {   /* the second part smaller when it does not fit (cut only past the smallest) */
             int32_t room = 232 - (x + 8);
@@ -1250,32 +1294,25 @@ static void draw_header(void)
             cv_text(x + 5, cap_y(py, ph, &FONT_XS) - 1, &FONT_XS, tn, K_BG);
             x += tw + 5;
         }
+        int32_t end;                                 /* (where the tempo starts, 8 px before it) */
+        if (ext)
+            s_cat(t, "ext");
+        else
+            tempo_text(t);
+        end = r - (plat_battery() >= 0 ? BATT_W + 5 : 0) - text_w(&FONT_S, t) - 8;
         if (LARGE)
             w += 4;
-        {   /* large type: the button's pill gives way when the page's name would not fit even a size down */
-            char tt[12];
-            int32_t room;
-            if (ext)
-                s_cat(tt, "ext");
-            else
-                tempo_text(tt);
-            room = r - (plat_battery() >= 0 ? BATT_W + 5 : 0) - text_w(&FONT_S, tt) - 8 - x;
-            if (!LARGE || w + 6 + text_w(&LFONT_B, pn) <= room) {
-                cv_round(x, py, w, ph, 3, K_DIM);
-                cv_round(x + 1, py + 1, w - 2, ph - 2, 2, K_BG);
-                cv_text(x + (LARGE ? 5 : 3), cap_y(py, ph, &FONT_XS) - 1, &FONT_XS, bn, K_DIM);
-                x += w + 6;
-            }
+        /* large type: the button's pill gives way when the page's name would not fit even a size down */
+        if (!LARGE || x + w + 6 + text_w(&LFONT_B, pn) <= end) {
+            cv_round(x, py, w, ph, 3, K_DIM);
+            cv_round(x + 1, py + 1, w - 2, ph - 2, 2, K_BG);
+            cv_text(x + (LARGE ? 5 : 3), cap_y(py, ph, &FONT_XS) - 1, &FONT_XS, bn, K_DIM);
+            x += w + 6;
         }
         {   /* the page's name (large type: a size down when it would meet the tempo, the battery) */
             const felucca_font_t *nf = &FONT_B;
             if (LARGE) {
-                char tt[12];
-                if (ext)
-                    s_cat(tt, "ext");
-                else
-                    tempo_text(tt);
-                int32_t room = r - (plat_battery() >= 0 ? BATT_W + 5 : 0) - text_w(&FONT_S, tt) - 8 - x - (rec ? 16 : 0);
+                int32_t room = end - x - (rec ? 16 : 0);
                 if (text_w(nf, pn) > room)
                     nf = &LFONT_B;
                 if (text_w(nf, pn) > room) {         /* (still too long: as far as it goes) */
@@ -1284,19 +1321,15 @@ static void draw_header(void)
                 }
             }
             if (nf)
-                x = cv_text(x, LARGE ? cap_y(0, HDR_H, nf) : 4, nf, pn, K_TEXT);   /* (pn: page_name_of) */
+                x = cv_text(x, cap_y(0, HDR_H, nf), nf, pn, K_TEXT);   /* (pn: page_name_of) */
         }
         if (plat_battery() >= 0) {               /* the battery at the right, by the tempo */
             r -= BATT_W;
             draw_batt(r, plat_battery());
             r -= 5;
         }
-        if (ext)
-            s_cat(t, "ext");
-        else
-            tempo_text(t);
         r -= text_w(&FONT_S, t);
-        cv_text(r, LARGE ? cap_y(0, HDR_H, &FONT_S) : 4, &FONT_S, t, K_TEXT);
+        cv_text(r, cap_y(0, HDR_H, &FONT_S), &FONT_S, t, K_TEXT);
         r -= 6;
         if (rec) {                                   /* (before the scene: the scene gives way) */
             r -= 10;
@@ -1306,7 +1339,7 @@ static void draw_header(void)
         num_s((uint32_t)cur_scene() + 1u, s_cat(t, "S"));   /* the scene playing, on every page */
         if (r - text_w(&FONT_S, t) >= x + 6) {
             r -= text_w(&FONT_S, t);
-            cv_text(r, LARGE ? cap_y(0, HDR_H, &FONT_S) : 4, &FONT_S, t, K_DIM);
+            cv_text(r, cap_y(0, HDR_H, &FONT_S), &FONT_S, t, K_DIM);
             r -= 6;
         }
         if (ui.dirty && LARGE && r - 8 >= x + 4)    /* large type: unsaved, a dot */
@@ -2127,6 +2160,39 @@ static void mod_knobs(knob_t *k)
         }
     }
 }
+/* the Slices page's: the slice selected, its start as a time in the sample and as a fraction of it (of 65,536: what FINE
+ * turns), the zoom */
+static const char SL_NAME[] = "slice";           /* (the screen reader says the count after it: sp_knob) */
+static void sl_knobs(knob_t *k)
+{
+    static const char *const NM[4] = {SL_NAME, "start", "fine", "zoom"};
+    char t[16], *e;
+    sl_t v;
+    if (!sl_now(&v)) {
+        for (int i = 0; i < 4; i++)
+            kv(&k[i], NM[i], "-", 0, 0);
+        return;
+    }
+    kn(&k[0], NM[0], v.k + 1, 0);
+    k[0].num = v.k;
+    k[0].max = v.n - 1;
+    if (v.k || v.n < (int)SMP_NCUT) {
+        uint32_t f = smp_cut_at(v.pt, 65536u, v.n, v.k);
+        uint32_t ms = smp_cut_at(v.pt, v.s->n, v.n, v.k) * 1000u / v.s->rate;   /* (SMP_NMAX * 1000 fits) */
+        e = num_s(ms / 1000u, t);
+        *e++ = '.';                                  /* (four digits; large type three: one line with its unit) */
+        for (uint32_t q = 100u, i = ms < 10000u ? LY(3, 2) : ms < 100000u ? LY(2, 1) : 1; i--; q /= 10u)
+            *e++ = (char)('0' + ms / q % 10u);
+        s_cat(e, " s");
+        kv(&k[1], NM[1], t, (int32_t)(f >> 8), 255);
+        kn(&k[2], NM[2], (int32_t)f, 0);
+    } else {
+        kv(&k[1], NM[1], "fixed", 0, 0);
+        kv(&k[2], NM[2], "fixed", 0, 0);
+    }
+    num_s(1u << ui.sl_zoom, s_cat(t, "x"));
+    kv(&k[3], NM[3], t, ui.sl_zoom, SL_ZOOM);
+}
 static void page_knobs(knob_t *k)
 {
     int trk = sel_trk(), p = ui.page;
@@ -2159,6 +2225,10 @@ static void page_knobs(knob_t *k)
     }
     if (steps_page(p) && ui.held && is_seqt(trk)) {
         step_knobs(k);
+        return;
+    }
+    if (sl_page()) {
+        sl_knobs(k);
         return;
     }
     if (trk == AUX_BRAIN && p == P_SUB) {            /* the Follow page: the track whose notes set the chords */
@@ -2545,6 +2615,8 @@ static void track_crumb(char *t)
         e = num_s((uint32_t)cur_pat(trk) + 1u, s_cat(e, ">P"));
         if (playing() && seq.pcue[trk] < NPATT && seq.pcue[trk] != cur_pat(trk))   /* cued: it comes at the bar */
             e = num_s((uint32_t)seq.pcue[trk] + 1u, s_cat(e, ">next P"));
+        if (seq.wv_always >> trk & 1u)               /* its weave plays (PLAYS always): not all it plays is in its steps */
+            e = trk_pat(s_cat(e, ">woven "), wv_from(trk) - 1, wv_pat(trk));
     }
     num_s((uint32_t)cur_scene() + 1u, s_cat(e, ">S"));
 }
@@ -2622,7 +2694,7 @@ static void draw_tag(void)
     int g = page_group(ui.page), n = group_n(g), d = grp_index(ui.page);
     int32_t r = 232, x, w;
     uint32_t h;
-    int big = band != &BANDS[0], st = big && steps_page(ui.page) && is_seqt(sel_trk()) && sel_trk() != AUX_WEAVE;
+    int big = LARGE, st = big && steps_page(ui.page) && is_seqt(sel_trk()) && sel_trk() != AUX_WEAVE;
     char nm[NAME_LEN + 2], hd[48];
     int nb = 0, pb = -1;
     page_tag(t);
@@ -2868,6 +2940,8 @@ static void page_footer(char *t)
     default:
         if (ui.rec_armed)
             s_cat(t, "KEYS write|OCT skip, back|REC+OCT clear|REC done");
+        else if (sl_page())
+            s_cat(t, "hold a key, OCT+ adds, OCT- removes");
         else if (trk == AUX_BRAIN)
             s_cat(t, ui.page == P_PLAY ? "BLACK route track" : ui.page == P_SUB ? "BLACK the track" : "KEYS chord");
         else if (trk == AUX_PUNCH)
@@ -2916,7 +2990,7 @@ static void enc_line(char *t)
     if (n > 1)                        /* SELECT names what it turns to where that is the point of the page */
         e = s_cat(t, p == P_CHARACTER ? "SELECT insert 2" : p == P_INSERT ? "SELECT sends" : p == P_SENDS ? "SELECT throws" : p == P_ENV ? "SELECT filter"
                      : p == P_LFO ? "SELECT more" : "SELECT page");
-    if (p != P_ARRANGE && p != P_SONG && p != P_THROWS && p < P_MASTER)
+    if (p != P_ARRANGE && p != P_SONG && p != P_THROWS && p < P_MASTER && !sl_page())   /* (Slices: no room) */
         e = s_cat(e, *t ? "|ALGO track" : "ALGO track");
     if (p == P_MOD)
         e = s_cat(e, *t ? "|ALGO lane, track" : "ALGO lane, track");
@@ -2926,7 +3000,7 @@ static void enc_line(char *t)
                         : steps_page(p) && is_seqt(trk) ? "pattern"
                         : (p == P_ENGINE || p == P_PLAY || p == P_ENV) && is_drum(trk) ? "key"
                         : p == P_ENGINE && is_fx(trk) ? "effect"
-                        : p == P_MIX ? "track" : 0;   /* (Engine, Filter, the FX pages: the footer says it) */
+                        : sl_page() ? "slice" : p == P_MIX ? "track" : 0;   /* (Engine, Filter, the FX pages: the footer says it) */
         if (a)
             s_cat(s_cat(e, *t ? "|PRESET " : "PRESET "), a);
     }
@@ -3159,9 +3233,10 @@ static void draw_footer_as(void)
 /* the help cards: a button held alone for a second says what it does on this page */
 #define PG(p) (1ull << (p))                          /* (more than 32 pages: 64 bits) */
 #define PG_ANY (~0ull)
+#define PG_SLICES PG(63)                             /* (P_SUB as the Slices page) */
 #define PG_STEPS (PG(P_STEPS) | PG(P_BAR))
 #define PG_SOUND (PG(P_ENGINE) | PG(P_PLAY) | PG(P_PLAY2) | PG(P_SUB) | PG(P_OSC2) | PG(P_KMOD) | PG(P_ENV) | PG(P_ENV2) | PG(P_KITF) | PG(P_FILTER) | \
-                  PG(P_MENV1) | PG(P_MENV2) | \
+                  PG(P_MENV1) | PG(P_MENV2) | PG_SLICES | \
                   PG(P_CHARACTER) | PG(P_INSERT) | PG(P_LFO) | PG(P_LFO2))
 static const struct { uint8_t btn; uint64_t pages; const char *title, *l1, *l2; } CARD[] = {
     {B_SEQ, PG(P_BAR), "Bars", "Hold SEQ and press black key 1-4 to jump to that bar.",
@@ -3172,6 +3247,8 @@ static const struct { uint8_t btn; uint64_t pages; const char *title, *l1, *l2; 
      "then press steps to write them. Hold several to edit them all."},
     {B_EDIT, PG_STEPS, "Lock", "Hold a step and press EDIT, ENV, FX or LFO for its knobs.",
      "Turn one to lock it. Hold SEL and turn it to clear."},
+    {B_EDIT, PG_SLICES, "Slices", "Press a key or turn PRESETS to select a slice.",
+     "Hold its key and press OCT+ to split it, OCT- to remove its start."},
     {B_EDIT, PG_ANY, "Engine", "Press PRESET for the next sound.",
      "Hold EDIT to play the keys or turn ALGORITHM for the engine."},
     {B_ENV, PG(P_MENV1) | PG(P_MENV2), "Mod env", "It moves one knob of the sound from each note's start.",
@@ -3208,14 +3285,17 @@ static const struct { uint8_t btn; uint64_t pages; const char *title, *l1, *l2; 
      "In step record, press to step back."},
     {B_OCTUP, PG_STEPS, "Bar", "Press for the next bar. Hold a step and press to nudge it later.",
      "In step record, press to step on."},
+    {B_OCTDN, PG_SLICES, "Octave", "Press for the keys an octave lower.", "Hold a slice's key and press to remove its start."},
+    {B_OCTUP, PG_SLICES, "Octave", "Press for the keys an octave higher.", "Hold a slice's key and press to split it."},
     {B_OCTDN, PG_ANY, "Octave", "Press for the keys an octave lower.", 0},
     {B_OCTUP, PG_ANY, "Octave", "Press for the keys an octave higher.", 0},
 };
 #define NCARDS (sizeof CARD / sizeof CARD[0])
 static int card_find(int btn)
 {
+    const int pg = sl_page() ? 63 : ui.page;
     for (uint32_t i = 0; i < NCARDS; i++)
-        if (CARD[i].btn == btn && (CARD[i].pages >> ui.page & 1u))
+        if (CARD[i].btn == btn && (CARD[i].pages >> pg & 1u))
             return (int)i;
     return -1;
 }
@@ -3764,7 +3844,7 @@ static void list_setup(int g)
     list_add(ACTION_NAME[A_SCENES_OUT], proj.rsv[2] & SCENES_OUT ? "on" : "off", LK_PICK, A_SCENES_OUT);
     list_head("LOOM-8");
     list_page_knobs(P_SETUP, 9u);                    /* LIGHTS, THEME */
-    list_add(ACTION_NAME[A_LARGE_TYPE], !large_type() ? "off" : lt_ok ? "on" : "on: reinstall", LK_PICK, A_LARGE_TYPE);
+    list_add(ACTION_NAME[A_LARGE_TYPE], !large_type() ? "off" : loom_l ? "on" : "on: reinstall", LK_PICK, A_LARGE_TYPE);
     list_add(ACTION_NAME[A_AUTOSAVE], proj.rsv[2] & AUTOSAVE_OFF ? "off" : "on", LK_PICK, A_AUTOSAVE);
     list_add(ACTION_NAME[A_LOOP_FREE], proj.rsv[2] & LOOP_FREE ? "drift" : "in time", LK_PICK, A_LOOP_FREE);
     list_add(ACTION_NAME[A_MOD_VIEW], proj.rsv[3] & MOD_VIEW_OFF ? "off" : "on", LK_PICK, A_MOD_VIEW);
@@ -3855,6 +3935,18 @@ static void list_build(void)
                      A_KIT_FILTER);
         } else
             list_add(ACTION_NAME[A_FTYPE], fi->names[proj.trk[trk].par[fq] % (fi->hi + 1u)], LK_PICK, A_FTYPE);
+    } else if (sl_page()) {
+        sl_t v;
+        char at[12], from[4];
+        s_cat(at, "-");
+        if (sl_now(&v))
+            num_s((uint32_t)v.k + 1u, s_cat(at, "slice "));
+        num_s(4u << ui.sl_start, from);
+        list_add(ACTION_NAME[A_SL_ADD], at, LK_ACTION, A_SL_ADD);
+        list_add(ACTION_NAME[A_SL_REMOVE], at, LK_ACTION, A_SL_REMOVE);
+        list_add(ACTION_NAME[A_SL_START], from, LK_PICK, A_SL_START);
+        list_add(ACTION_NAME[A_SL_SAMPLE], 0, LK_ACTION, A_SL_SAMPLE);
+        knobs = 0;
     } else if (b == B_EDIT) {
         list_sound(trk);
     } else if (b == B_GLO) {
@@ -3877,6 +3969,8 @@ static void list_build(void)
             int kmod = 0;
             for (int gi = 0; gi < group_n(g); gi++) {
                 const int pg = grp_page(g, gi);
+                if (pg == P_SUB && slices_on(trk))   /* (its knobs are its own page's) */
+                    continue;
                 list_page_section(pg);
                 kmod |= pg == P_KMOD;
                 if (b == B_ENV && (pg == P_MENV1 || pg == P_MENV2))   /* (its target, sustain, loop) */
@@ -3983,7 +4077,7 @@ static void list_paint(int32_t oy)
                                          : text_w(&LFONT_S, v) <= room ? &LFONT_S : &LFONT_XS;
                 w = text_w(vf, v);
                 text_fit(202 - (w < room ? w : room), vf != &FONT_B && vf != &FONT_S ? cap_y(y, LIST_RH - 1, vf) - 1
-                                                      : ty - (LARGE && vf == &FONT_B),   /* (large: its descenders clear) */
+                                                      : ty,
                          vf, v, room, fg);
             }
             if (now)
@@ -4257,7 +4351,7 @@ static void draw_song(void)
         int on = seq.song_on && playing() && i == pp;
         if (i == sg->len) {
             cv_frame(x, y, 52, 22, 5, i == cur ? K_SEL : K_LINE, K_BG);
-            text_c(x + 26, y + 3, &FONT_XS, sg->loop ? "loop" : "end", K_DIM);
+            text_c(x + 26, y + 3, F_CAP, sg->loop ? "loop" : "end", K_DIM);
             continue;
         }
         cv_round(x, y, 52, 22, 5, on || i == cur ? (i == cur ? K_SEL : K_NOW) : K_PANEL);
@@ -4364,7 +4458,7 @@ static void draw_weave_steps(void)
     if (!begin_main(h))
         return;
     num_s((uint32_t)pats.scene[cur_scene()].weave % NPATT + 1u, s_cat(t, "WEAVE P"));
-    if (band == &BANDS[0])                           /* (large type: the cells from the top; the knob says the pattern) */
+    if (!LARGE)                           /* (large type: the cells from the top; the knob says the pattern) */
         cv_text(ST_X + 2, 0, &FONT_XS, t, K_TEXT);
     for (int i = 0; i < 16; i++) {
         int s = ui.bar * 16 + i, in = s < len;
@@ -4471,7 +4565,7 @@ static void draw_steps_as(void)
         h = hash_u(h, step_has_lock(pats.lane, trk, pt, ui.bar * 16 + i));
     if (!begin_main(h))
         return;
-    if (band == &BANDS[0]) {                         /* the sound and what a step takes (large type: on the tag) */
+    if (!LARGE) {                         /* the sound and what a step takes (large type: on the tag) */
         char nm[NAME_LEN + 2];
         int32_t x = ST_X + 2;
         steps_head(trk, nm, t);
@@ -4480,7 +4574,7 @@ static void draw_steps_as(void)
         if (t[0])
             text_fit(x, 0, &FONT_XS, t, (nm[0] ? 168 : 232) - x, K_DIM);
     }
-    if (band == &BANDS[0]) {
+    if (!LARGE) {
         int nb = (tp->len + 15) / 16, pb = ph / 16;
         for (int b = 0; b < NBAR; b++) {
             int32_t x = 176 + b * 14;
@@ -4743,6 +4837,10 @@ static void pic_wave(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8_t
     float rate = dr > 0.001f ? fm_exp2f(-7.0f + 8.0f * dr) : 0.0f, mp0 = (float)f / 90.0f;
     int32_t dx = 40, dy = 22, ww = w - dx;
     float amp = (float)(h - dy - 6) / 2.0f, cy0 = (float)(y0 + h) - amp - 3.0f;
+    if (wt_missing(t)) {                             /* (the installer writes them after an update) */
+        text_c(x0 + w / 2, y0 + h / 2 - 8, &FONT_XS, "missing: reinstall", K_DIM);
+        return;
+    }
     for (int fr = WT_PIC - 1; fr >= 0; fr--) {    /* (16 waves in the stack: the table's 8 frames and the crossfades
                                                   * between them, as wt_value scans it) */
         pen_t pn = {0};
@@ -4993,17 +5091,20 @@ static void pic_voile(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8_
 static int8_t smp_col_lo[200], smp_col_hi[200];
 static int smp_col_for = -1;
 static uint32_t smp_col_bank;
-static void smp_columns(int idx, const smp_t *sm, int w)
+#define SLV_W 200                                    /* (the three sample pictures' width) */
+static void smp_columns(int idx, const smp_t *sm, int vw, int vx)   /* SLV_W columns from vx, of vw for the whole sample
+                                                  * (3,200 at most: in 32 bits), kept till others are asked for */
 {
     smp_cache_t c;
-    uint32_t bank = (uint32_t)smp_user_count() << 16 ^ smp_user_bytes();
-    if (idx == smp_col_for && bank == smp_col_bank)
+    const int key = idx | vw << 7 | vx << 19;
+    if (key == smp_col_for && smp_gen == smp_col_bank)
         return;
-    smp_col_for = idx;
-    smp_col_bank = bank;
+    smp_col_for = key;
+    smp_col_bank = smp_gen;
     smp_cache_reset(&c);
-    for (int x = 0; x < w; x++) {
-        int32_t i0 = (int32_t)((uint32_t)x * sm->n / (uint32_t)w), i1 = (int32_t)((uint32_t)(x + 1) * sm->n / (uint32_t)w);
+    for (int x = 0; x < SLV_W; x++) {
+        int32_t i0 = (int32_t)((uint32_t)(vx + x) * sm->n / (uint32_t)vw);
+        int32_t i1 = (int32_t)((uint32_t)(vx + x + 1) * sm->n / (uint32_t)vw);
         float lo = 0.0f, hi = 0.0f;
         for (int32_t i = i0; i < i1 || i == i0; i++) {
             float v = smp_one(&c, sm, i);
@@ -5022,16 +5123,26 @@ static const char *smp_missing(int idx)
          : idx >= SMP_BREAK && idx < SMP_BREAK + SMP_NBREAK ? "install the breaks: samples page"
          : "install the sounds: samples page";
 }
+static __attribute__((noinline)) void smp_col(int32_t x0, int32_t x, int32_t cy, int32_t wh, uint16_t c)
+{                                                /* (the waveform's column x, in color c) */
+    int32_t yl = cy - smp_col_hi[x] * (wh / 2 - 1) / 127, yh = cy - smp_col_lo[x] * (wh / 2 - 1) / 127;
+    cv_rect(x0 + x, yl, 1, yh - yl + 1, c);
+}
+static __attribute__((noinline)) void smp_none(int32_t xm, int32_t cy, int idx)   /* (the three sample pictures') */
+{
+    text_c(xm, cy - 16, &FONT_S, smp_name(idx), K_DIM);
+    const char *m = smp_missing(idx);            /* (large type without its faces: the widest reaches the edges) */
+    text_c(xm, cy + 4, text_w(&FONT_XS, m) > 2 * (xm - 4) ? &LFONT_XS : &FONT_XS, m, K_DIM);
+}
 static void pic_sample(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8_t *p)
 {
-    int idx = p[TP_E1] < smp_slots() ? p[TP_E1] : smp_slots() - 1, mode = p[TP_E4] % NSM;
+    int idx = smp_index(p), mode = p[TP_E4] % NSM;
     const smp_t *sm = smp_get(idx);
-    int32_t wy = y0 + 20, wh = h - 22, cy = wy + wh / 2;
+    int32_t wy = y0 + 20 + LARGE, wh = h - 22, cy = wy + wh / 2;
     char t[40], *e;
     static const char *const MODE_ARROW[NSM] = {"once", "loop", "backwards", "forth and back"};
     if (!sm) {
-        text_c(x0 + w / 2, cy - 16, &FONT_S, smp_name(idx), K_DIM);
-        text_c(x0 + w / 2, cy + 4, &FONT_XS, smp_missing(idx), K_DIM);
+        smp_none(x0 + w / 2, cy, idx);
         return;
     }
     e = s_cat(t, sm->name);
@@ -5039,7 +5150,7 @@ static void pic_sample(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8
     e = note_name(sm->root, e);
     text_fit(x0, y0 + 2, &FONT_XS, t, w - 70, K_TEXT);
     text_r(x0 + w, y0 + 2, &FONT_XS, MODE_ARROW[mode], K_DIM);
-    smp_columns(idx, sm, w > 200 ? 200 : w);
+    smp_columns(idx, sm, SLV_W, 0);
     {
         float n = (float)sm->n, s0 = (float)p[TP_E2] * (1.0f / 127.0f), s1;
         int32_t xa, xb, la = -1, lb = -1;
@@ -5070,8 +5181,7 @@ static void pic_sample(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8
         if (xb > xa)
             cv_rect(x0 + xa, wy, xb - xa, wh, K_TINT);
         for (int32_t x = 0; x < w && x < 200; x++) {
-            int32_t yl = cy - smp_col_hi[x] * (wh / 2 - 1) / 127, yh = cy - smp_col_lo[x] * (wh / 2 - 1) / 127;
-            cv_rect(x0 + x, yl, 1, yh - yl + 1, x >= xa && x < xb ? K_NOW : K_FAINT);
+            smp_col(x0, x, cy, wh, x >= xa && x < xb ? K_NOW : K_FAINT);
         }
         if (la >= 0) {
             cv_rect(x0 + la, wy, 1, wh, K_TEXT);
@@ -5311,15 +5421,14 @@ static void pic_tartan(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8
 }
 static void pic_tulle(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8_t *p)
 {
-    int idx = p[TP_E1] < smp_slots() ? p[TP_E1] : smp_slots() - 1;
+    int idx = smp_index(p);
     const smp_t *sm = smp_get(idx);
-    int32_t wy = y0 + 20, wh = h - 30, cy = wy + wh / 2;
+    int32_t wy = y0 + 20 + LARGE, wh = h - 30, cy = wy + wh / 2;
     char t[40], *e;
     if (w > 200)
         w = 200;
     if (!sm) {
-        text_c(x0 + w / 2, cy - 16, &FONT_S, smp_name(idx), K_DIM);
-        text_c(x0 + w / 2, cy + 4, &FONT_XS, smp_missing(idx), K_DIM);
+        smp_none(x0 + w / 2, cy, idx);
         return;
     }
     {
@@ -5331,7 +5440,7 @@ static void pic_tulle(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8_
         s_cat(num_i(ms, e), " ms");
         text_r(x0 + w, y0 + 2, &FONT_XS, t, K_DIM);
     }
-    smp_columns(idx, sm, w);
+    smp_columns(idx, sm, SLV_W, 0);
     {
         float n = (float)sm->n, pos = (float)p[TP_E2] * (1.0f / 127.0f), spr = (float)p[TP_E3] * (0.5f / 127.0f);
         float ms = 10.0f * fm_exp2f((float)p[TP_X1] * (5.643856f / 127.0f));
@@ -5343,8 +5452,7 @@ static void pic_tulle(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8_
             cv_rect(x0 + xa, wy, xb - xa + 1, wh, K_TINT);
         cv_rect(x0, cy, w, 1, K_LINE);
         for (int32_t x = 0; x < w; x++) {
-            int32_t yl = cy - smp_col_hi[x] * (wh / 2 - 1) / 127, yh = cy - smp_col_lo[x] * (wh / 2 - 1) / 127;
-            cv_rect(x0 + x, yl, 1, yh - yl + 1, x >= xa && x <= xb ? K_NOW : K_FAINT);
+            smp_col(x0, x, cy, wh, x >= xa && x <= xb ? K_NOW : K_FAINT);
         }
         cv_round(x0 + xp - 3 < x0 ? x0 : x0 + xp - 3, wy, 6, 6, 3, K_TEXT);
         for (int k = 0; k < tl_ng; k++) {            /* each grain sounding: a line where it reads, as tall as it is
@@ -5361,60 +5469,144 @@ static void pic_tulle(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8_
             text_c(x0 + xp + 12 > x0 + w - 6 ? x0 + w - 6 : x0 + xp + 12, wy + wh + 1, &LFONT_XS, ">", K_DIM);
     }
 }
-/* the slice engine: the loop's waveform cut by its slice lines, each slice's gated part drawn and what the gate
- * leaves out faint; the slice playing tinted and bright, a line where it plays; a dot on slice 1 (the root's).
- * Above: the loop's name and bars (or its own speed), the count or the slice playing */
-static void pic_slice(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8_t *p, int trk)
+/* the slice engine: the loop's waveform cut by its slice lines (where it plays them: smp_cut_at), each slice's gated
+ * part drawn and what the gate leaves out faint; what plays tinted and bright (its own start and end: an edit since
+ * moves neither), a line where it plays; a dot on slice 1 (the root's). Above: the loop's name and bars (or its own
+ * speed), the count or the slice playing. The Slices page's: the slice selected shaded, its start a line with a dot, and
+ * of x2 .. x16 the part around it, an arrow at a side where there is more; above, "edited" (the track has its own
+ * points) and "5 of 11". Its view moves by quarters of the picture, so the start moves in it as it is turned and few
+ * turns decode another part */
+typedef struct {
+    const smp_t *sm;
+    smp_pts_t pt;
+    int idx, ns, from, sel, sl;                      /* the slice selected, the one playing (its start is in it), -1 none */
+    int32_t vw, vx, px, a, b;                        /* the whole sample's columns, the first one shown; in the picture:
+                                                      * the position (-1: none in it), what plays (b 0: nothing) */
+    int16_t cx[SMP_NCUT + 1u];                       /* each cut's column in the picture, the end's too */
+} slv_t;
+static int32_t slv_col(const slv_t *v, int32_t at)   /* sample at's column: a cut's, where it is one */
 {
-    int idx = p[TP_E1] < smp_slots() ? p[TP_E1] : smp_slots() - 1, ns = sl_count(p[TP_E2]), sl = -1, on;
-    const smp_t *sm = smp_get(idx);
-    int32_t wy = y0 + 20, wh = h - 22, cy = wy + wh / 2, pos = 0, px = -1;
+    for (int k = 0; k <= v->ns; k++)
+        if ((int32_t)smp_cut_at(v->pt, v->sm->n, v->ns, k) == at)
+            return v->cx[k];
+    return (int32_t)((float)at * (float)v->vw / (float)v->sm->n) - v->vx;
+}
+static uint32_t slv_make(slv_t *v, const uint8_t *p, int trk)   /* what the picture shows: all of it is in the hash */
+{
+    const int page = ui.page == P_SUB, e2 = page ? SL_CUSTOM : p[TP_E2];
+    uint32_t h = 0;
+    synth_slice_t q;
+    v->idx = smp_index(page ? proj.trk[trk].par : p);   /* (the page's: the knob's, as its edits are for) */
+    v->sm = smp_get(v->idx);
+    if (!v->sm)
+        return h;
+    v->pt.n = 0;
+    v->from = CUTS_EVEN;
+    if (e2 == SL_CUSTOM)
+        v->pt = engine_cuts_pts(trk, v->sm, &v->from);
+    v->ns = sl_slices(v->pt, e2);                /* (read once, the last cut the picture's end: whatever a bank sent
+                                                  * meanwhile does to the others, the columns stay within) */
+    v->sel = v->sl = v->px = -1;
+    v->a = v->b = v->vx = 0;
+    v->vw = SLV_W;
+    if (page && cuts_smp(trk)) {
+        v->sel = ui.sl_k < v->ns ? ui.sl_k : v->ns - 1;
+        v->vw <<= ui.sl_zoom;
+        v->vx = clampi((int)smp_cut_at(v->pt, (uint32_t)v->vw, v->ns, v->sel) - SLV_W * 3 / 8, 0, v->vw - SLV_W) /
+                (SLV_W / 4) * (SLV_W / 4);
+    }
+    for (int k = 0; k < v->ns; k++)
+        h = hash_u(h, (uint32_t)(v->cx[k] = (int16_t)((int32_t)smp_cut_at(v->pt, (uint32_t)v->vw, v->ns, k) - v->vx)));
+    v->cx[v->ns] = (int16_t)(v->vw - v->vx);
+    if (engine_slice_at(trk, &q) && q.smp == v->idx) {
+        while (v->sl + 1 < v->ns && (int32_t)smp_cut_at(v->pt, v->sm->n, v->ns, v->sl + 1) <= q.a)
+            v->sl++;
+        v->a = slv_col(v, q.a);
+        v->b = slv_col(v, q.b);
+        v->px = (int32_t)((float)q.pos * (float)v->vw / (float)v->sm->n) - v->vx;
+        if (v->px >= SLV_W || v->px < 0)
+            v->px = -1;
+        if (v->a >= SLV_W || v->b <= 0)          /* (out of the picture: it is not drawn again for it) */
+            v->a = v->b = 0;
+    }
+    h = hash_u(hash_u(h, (uint32_t)v->px), (uint32_t)v->a << 16 ^ (uint32_t)v->b);
+    h = hash_u(h, (uint32_t)(v->sel + 1) | (uint32_t)(page ? 0 : v->sl + 1) << 8 | (uint32_t)v->ns << 16 |
+                      (uint32_t)v->from << 24 | (uint32_t)page << 28);
+    return hash_u(hash_u(h, (uint32_t)v->vx << 16 | (uint32_t)v->vw), (uint32_t)smp_gen);
+}
+static void slv_tint(int32_t x0, int32_t y, int32_t h, int32_t a, int32_t b, uint16_t c)   /* columns a .. b - 1 in it */
+{
+    a = a < 0 ? 0 : a;
+    b = b > SLV_W ? SLV_W : b;
+    if (b > a)
+        cv_rect(x0 + a, y, b - a, h, c);
+}
+static void pic_slice(int32_t x0, int32_t y0, int32_t h, const uint8_t *p, const slv_t *v)
+{
+    const int page = ui.page == P_SUB;
+    const smp_t *sm = v->sm;
+    const int16_t *cx = v->cx;
+    const int32_t w = SLV_W;
+    int32_t wy = y0 + 20 + LARGE, wh = h - 22, cy = wy + wh / 2, sx = 0;
     int32_t gate = (p[TP_E4] > 127 ? 127 : p[TP_E4]) * 1000 / 127;
     char t[40], *e;
     if (gate < 20)
         gate = 20;                                   /* (as the engine: 2 % at least) */
-    if (w > 200)
-        w = 200;
     if (!sm) {
-        text_c(x0 + w / 2, cy - 16, &FONT_S, smp_name(idx), K_DIM);
-        text_c(x0 + w / 2, cy + 4, &FONT_XS, smp_missing(idx), K_DIM);
+        smp_none(x0 + w / 2, cy, v->idx);
         return;
     }
     e = s_cat(t, sm->name);
-    if (sm->bars) {
+    if (page) {
+        if (v->from == CUTS_TRK)
+            s_cat(e, ", edited");
+    } else if (sm->bars) {
         e = num_s(sm->bars, s_cat(e, ", "));
         e = s_cat(e, sm->bars > 1 ? " bars" : " bar");
     } else {
         e = s_cat(e, ", own speed");
     }
     text_fit(x0, y0 + 2, &FONT_XS, t, w - 76, K_TEXT);
-    on = engine_slice_now(trk, &sl, &pos) && sl >= 0 && sl < ns;
-    if (on) {
-        e = num_s((uint32_t)sl + 1u, s_cat(t, "slice "));
-        num_s((uint32_t)ns, s_cat(e, " of "));
-        px = (int32_t)((float)pos * (float)w / (float)sm->n);
+    if (page ? v->sel >= 0 : v->sl >= 0) {
+        e = num_s((uint32_t)(page ? v->sel : v->sl) + 1u, s_cat(t, page ? "" : "slice "));
+        num_s((uint32_t)v->ns, s_cat(e, " of "));
     } else {
-        s_cat(num_s((uint32_t)ns, t), " slices");
+        s_cat(num_s((uint32_t)v->ns, t), " slices");
     }
-    text_r(x0 + w, y0 + 2, &FONT_XS, t, on ? K_TEXT : K_DIM);
-    smp_columns(idx, sm, w);
-    if (on)
-        cv_rect(x0 + sl * w / ns, wy, (sl + 1) * w / ns - sl * w / ns, wh, K_TINT);
+    text_r(x0 + w, y0 + 2, &FONT_XS, t, page || v->sl >= 0 ? K_TEXT : K_DIM);
+    smp_columns(v->idx, sm, v->vw, v->vx);
+    if (v->sel < 0)
+        sx = cx[0];
+    else {
+        slv_tint(x0, wy, wh, cx[v->sel], cx[v->sel + 1], K_PANEL2);
+        sx = cx[v->sel];
+    }
+    slv_tint(x0, wy, wh, v->a, v->b, K_TINT);
     cv_rect(x0, cy, w, 1, K_LINE);
-    for (int32_t x = 0; x < w; x++) {
-        int k = x * ns / w;
-        int32_t a = k * w / ns, b = (k + 1) * w / ns, in = (x - a) * 1000 < gate * (b - a);
-        int32_t yl = cy - smp_col_hi[x] * (wh / 2 - 1) / 127, yh = cy - smp_col_lo[x] * (wh / 2 - 1) / 127;
-        cv_rect(x0 + x, yl, 1, yh - yl + 1, !in ? K_FAINT : on && k == sl ? K_NOW : K_DIM);
+    for (int32_t x = 0, k = 0; x < w; x++) {
+        while (x >= cx[k + 1])                       /* (k < ns: cx[ns] is w or more) */
+            k++;
+        int on = x >= v->a && x < v->b;
+        int32_t a = on ? v->a : cx[k], b = on ? v->b : cx[k + 1], in = x >= a && (x - a) * 1000 < gate * (b - a);   /* (before slice 1: none) */
+        smp_col(x0, x, cy, wh, !in ? K_FAINT : on ? K_NOW : K_DIM);
     }
-    for (int k = 1; k < ns; k++) {                   /* the cuts: a gap through the wave, a tick above and below */
-        cv_rect(x0 + k * w / ns, wy, 1, wh, K_BG);
-        cv_rect(x0 + k * w / ns, wy, 1, 3, K_LINE);
-        cv_rect(x0 + k * w / ns, wy + wh - 3, 1, 3, K_LINE);
+    for (int k = cx[0] <= 0; k < v->ns; k++)         /* the cuts: a gap through the wave, a tick above and below */
+        if (cx[k] >= 0 && cx[k] < w) {
+            cv_rect(x0 + cx[k], wy, 1, wh, K_BG);
+            cv_rect(x0 + cx[k], wy, 1, 3, K_LINE);
+            cv_rect(x0 + cx[k], wy + wh - 3, 1, 3, K_LINE);
+        }
+    if (v->sel >= 0)
+        cv_rect(x0 + sx, wy, 1, wh, K_TEXT);
+    if (v->px >= 0)
+        cv_rect(x0 + v->px, wy, 1, wh, K_TEXT);
+    cv_round(x0 + clampi(sx - 3, 0, w - 6), wy, 6, 6, 3, K_TEXT);   /* slice 1; the page's: the one selected */
+    for (int32_t j = 0; j < 4; j++) {                /* more to its left, to its right */
+        if (v->vx > 0)
+            cv_rect(x0 - 8 + j, cy - j, 1, 2 * j + 1, K_DIM);
+        if (v->vx < v->vw - w)
+            cv_rect(x0 + w + 7 - j, cy - j, 1, 2 * j + 1, K_DIM);
     }
-    if (px >= 0 && px < w)
-        cv_rect(x0 + px, wy, 1, wh, K_TEXT);
-    cv_round(x0, wy, 6, 6, 3, K_TEXT);              /* slice 1 */
 }
 
 /* the drumline: eleven pads, each key's model, the shown one ringed, hits flashing */
@@ -5449,8 +5641,12 @@ static void pic_drumline(int32_t x0, int32_t y0, int32_t w, int32_t h, const uin
         if (k == ui.dsound)
             cv_frame(x, y, pw - 4, ph - 4, 4, K_SEL, col_mix(K_PANEL2, K_NOW, a));
         if (LARGE) {                                 /* large type: the name alone, the pads in the black keys' order */
-            const felucca_font_t *pf = text_w(&FONT_XS, nm) <= pw - 8 ? &FONT_XS : &LFONT_S;   /* (2 px each side) */
+            const felucca_font_t *pf = &FONT_XS;     /* (its letters 1 px closer, else 15 px, 2 px left each side) */
+            loom_track = text_w(pf, nm) > pw - 10;
+            if (text_w(pf, nm) > pw - 10)
+                pf = &LFONT_S, loom_track = 0;
             text_c(x + (pw - 4) / 2, cap_y(y, ph - 4, pf), pf, nm, a >= 8u ? K_BG : K_TEXT);
+            loom_track = 0;
             continue;
         }
         {
@@ -5536,6 +5732,7 @@ static void draw_engine(void)
 {
     int trk = sel_trk(), eg = proj.trk[trk].par[TP_ENGINE] % NENGINE;
     const uint8_t *p = par_now(trk);
+    slv_t slv;
     uint32_t h;
     if (!main_r0)                                    /* (its clock moves once a frame, not once a strip) */
         pic_clock(trk);
@@ -5566,13 +5763,8 @@ static void draw_engine(void)
     }
     if (eg == EG_SAMPLE)                             /* (its loop page's knobs mark the loop) */
         h = hash_u(h, (uint32_t)p[TP_X1] | (uint32_t)p[TP_X2] << 8 | (uint32_t)ui.page << 16);
-    if (eg == EG_SLICE) {                            /* the slice playing and where (a column of the picture) */
-        int sl;
-        int32_t pos;
-        const smp_t *sm = smp_get(p[TP_E1]);
-        if (engine_slice_now(trk, &sl, &pos) && sm)
-            h = hash_u(h, (uint32_t)(sl + 1) | (uint32_t)((float)pos * 200.0f / (float)sm->n) << 8);
-    }
+    if (eg == EG_SLICE)                              /* (its cuts, what plays and where, the Slices page's view) */
+        h = hash_u(h, slv_make(&slv, p, trk));
     if (eg == EG_DRUMLINE) {                         /* the flashes ease out by 0.6 a millisecond (10 a frame at 60
                                                       * frames a second), however often this runs */
         static uint32_t fade_ms, fade_acc;
@@ -5602,7 +5794,7 @@ static void draw_engine(void)
     h = hash_s(h, proj.trk[trk].name);
     if (!begin_main(h))
         return;
-    cv_text(10, 2, &FONT_B, EG_NAME[eg], K_TEXT);
+    const int32_t nx = cv_text(10, 2, &FONT_B, EG_NAME[eg], K_TEXT);
     if (eg == EG_KNIT) {                             /* the page's oscillator: osc 1, or osc 2's tuning */
         char t[24], *e = t;
         int st = clampi((int)p[TP_X1] - 64, -24, 24), ct = (int)p[TP_O2FINE] - 64;
@@ -5622,7 +5814,7 @@ static void draw_engine(void)
         cv_text(50, 6, &FONT_S, t, K_DIM);
     }
     if (eg == EG_TARTAN)                             /* its chord */
-        cv_text(56, 6, &FONT_S, tp_info(TP_E1, EG_TARTAN)->names[p[TP_E1] % TT_NCHORD], K_DIM);
+        cv_text(LY(56, nx + 8), 6, &FONT_S, tp_info(TP_E1, EG_TARTAN)->names[p[TP_E1] % TT_NCHORD], K_DIM);
     if (eg == EG_LACE) {                             /* what sets it ringing */
         static const char *const EX[3] = {"struck", "blown", "bowed"};
         cv_text(50, 6, &FONT_S, EX[p[TP_X1] % 3], K_DIM);
@@ -5645,7 +5837,7 @@ static void draw_engine(void)
     case EG_RAYON: pic_rayon(20, 24, 200, PIC_H, p, pic_f); break;
     case EG_BELLOWS: pic_organ(20, 24, 200, PIC_H, p, pic_f); break;
     case EG_SAMPLE: pic_sample(20, 24, 200, PIC_H, p); break;
-    case EG_SLICE: pic_slice(20, 24, 200, PIC_H, p, trk); break;
+    case EG_SLICE: pic_slice(20, 24, PIC_H, p, &slv); break;
     case EG_TULLE: pic_tulle(20, 24, 200, PIC_H, p); break;
     case EG_CANE: pic_cane(20, 24, 200, PIC_H, p, pic_f); break;
     case EG_LACE: pic_lace(20, 24, 200, PIC_H, p, pic_f); break;
@@ -5670,6 +5862,42 @@ static void draw_engine(void)
 }
 
 /* the aux tracks' pages */
+/* the conductor's chips at cy, their numbers at ty: how each track follows (22 px, 27 apart) */
+static void brain_chips(int src, int32_t cy, int32_t ty)
+{
+    for (int i = 0; i < NTRK; i++) {
+        int32_t x = 12 + i * 27;
+        int m = proj.trk[i].par[TP_BRAIN] % NBM;
+        char t[12];
+        num_s((uint32_t)i + 1u, t);
+        if (src == i + 1) {                          /* the FOLLOW track: the chords come from it */
+            cv_round(x, cy, 22, 22, 5, trk_ink(i));
+            text_c(x + 11, ty, &FONT_B, t, K_BG);
+            continue;
+        }
+        if (m == BM_DIATONIC || m == BM_HARMONY)
+            cv_round(x, cy, 22, 22, 5, K_TEXT);
+        else
+            cv_frame(x, cy, 22, 22, 5, m == BM_TRANSPOSE || m == BM_DEGREE ? K_TEXT : K_LINE, K_BG);
+        if (m >= BM_HARMONY)                         /* the harmony modes: a bar under the number */
+            cv_rect(x + 6, cy + 18, 10, 2, m == BM_HARMONY ? K_BG : K_TEXT);
+        text_c(x + 11, ty, &FONT_B, t, m == BM_DIATONIC || m == BM_HARMONY ? K_BG : m ? K_TEXT : K_FAINT);
+    }
+}
+static void brain_tones(int32_t xr, int32_t y, uint32_t chord)   /* the active chord: the tones harmony plays */
+{
+    char cb[24], *q = cb;
+    *q = 0;
+    for (int i = 0; i < SN; i++) {
+        int v = (int)(chord >> (8 * i) & 0xFFu);
+        if (!v)
+            continue;
+        if (q != cb)
+            q = s_cat(q, " ");
+        q = s_cat(q, NOTE_NAME[v % 12]);
+    }
+    text_r(xr, y, &FONT_XS, cb, K_FAINT);
+}
 /* the conductor in large type (82 px): the key at 20 px (its own knobs show it at 31 on Engine), with the degree on
  * Engine; then what the page says (12 px, as the hints), and the tracks that follow as today's 22 px chips */
 static void brain_large(const uint8_t *p, int key, int sc, int deg, int src)
@@ -5711,41 +5939,13 @@ static void brain_large(const uint8_t *p, int key, int sc, int deg, int src)
                 r -= text_w(&FONT_XS, "link") + 8;
             }
             if (seq.brain_chord) {
-                char cb[24], *q = cb;
-                *q = 0;
-                for (int i = 0; i < SN; i++) {
-                    int v = (int)(seq.brain_chord >> (8 * i) & 0xFFu);
-                    if (!v)
-                        continue;
-                    if (q != cb)
-                        q = s_cat(q, " ");
-                    q = s_cat(q, NOTE_NAME[v % 12]);
-                }
-                text_r(r, 30, &FONT_XS, cb, K_FAINT);
+                brain_tones(r, 30, seq.brain_chord);
             }
         }
         cv_text(12, 36, F_CAP, src ? "tracks that follow; the chords' in its colour" : "tracks that follow", K_DIM);
         cy = 52;
     }
-    for (int i = 0; i < NTRK; i++) {                 /* (as today's: 22 px, 27 apart) */
-        int32_t x = 12 + i * 27;
-        int m = proj.trk[i].par[TP_BRAIN] % NBM;
-        num_s((uint32_t)i + 1u, t);
-        if (src == i + 1) {
-            cv_round(x, cy, 22, 22, 5, trk_ink(i));
-            text_c(x + 11, cap_y(cy, 22, &FONT_B), &FONT_B, t, K_BG);
-            continue;
-        }
-        if (m == BM_DIATONIC || m == BM_HARMONY)
-            cv_round(x, cy, 22, 22, 5, K_TEXT);
-        else if (m == BM_TRANSPOSE || m == BM_DEGREE)
-            cv_frame(x, cy, 22, 22, 5, K_TEXT, K_BG);
-        else
-            cv_frame(x, cy, 22, 22, 5, K_LINE, K_BG);
-        if (m >= BM_HARMONY)                          /* the harmony modes: a bar under the number (as today's) */
-            cv_rect(x + 6, cy + 18, 10, 2, m == BM_HARMONY ? K_BG : K_TEXT);
-        text_c(x + 11, cap_y(cy, 22, &FONT_B), &FONT_B, t, m == BM_DIATONIC || m == BM_HARMONY ? K_BG : m ? K_TEXT : K_FAINT);
-    }
+    brain_chips(src, cy, cap_y(cy, 22, &FONT_B));
 }
 /* a page's title (FONT_B) and the line that says what it does: today under it; large type, right-aligned on the title's
  * line when it fits there (else under it). Returns the y under them */
@@ -5786,16 +5986,16 @@ static void draw_brain(void)
     cv_text(12, 4, &FONT_L, t, K_TEXT);
     if (src) {
         s_cat(s_cat(t, "chords from "), TRACK_NAME[src - 1]);
-        text_r(230, LY(6, 3), F_CAP, t, K_DIM);
+        text_r(230, 6, F_CAP, t, K_DIM);
     }
     if (ui.page == P_PLAY) {
-        cv_text(12, LY(44, 34), F_CAP, "routing: black keys 1 to 8 toggle a track", K_DIM);
+        cv_text(12, 44, F_CAP, "routing: black keys 1 to 8 toggle a track", K_DIM);
     } else if (ui.page == P_SUB) {
         if (!src)
-            cv_text(12, LY(34, 35), F_CAP, "off: the chords come from the", K_DIM), cv_text(12, LY(48, 46), F_CAP, "conductor's own keys and steps", K_DIM);
+            cv_text(12, 34, F_CAP, "off: the chords come from the", K_DIM), cv_text(12, 48, F_CAP, "conductor's own keys and steps", K_DIM);
         else if (is_drum(src - 1)) {
             s_cat(s_cat(t, TRACK_NAME[src - 1]), " is a kit: it has no notes");
-            cv_text(12, LY(40, 38), F_CAP, t, K_REC);
+            cv_text(12, 40, F_CAP, t, K_REC);
         } else {
             s_cat(s_cat(t, TRACK_NAME[src - 1]), "'s notes set the chord:");
             cv_text(12, 34, &FONT_XS, t, K_DIM);
@@ -5808,48 +6008,13 @@ static void draw_brain(void)
         num_i(deg, e);
         cv_text(12, 44, &FONT_B, t, deg ? K_NOW : K_DIM);
         if (chord) {                         /* the active chord: the tones harmony plays */
-            char cb[24];
-            char *q = cb;
-            *q = 0;
-            for (int i = 0; i < SN; i++) {
-                int v = (int)(chord >> (8 * i) & 0xFFu);
-                if (!v)
-                    continue;
-                if (q != cb)
-                    q = s_cat(q, " ");
-                q = s_cat(q, NOTE_NAME[v % 12]);
-            }
-            text_r(230, 44, &FONT_XS, cb, K_FAINT);
+            brain_tones(230, 44, chord);
         }
         if (p[TP_E4])
-            text_r(230, LY(48, 34), &FONT_XS, LINK_NAME[p[TP_E4] % 9], K_DIM), text_r(230 - text_w(&FONT_XS, LINK_NAME[p[TP_E4] % 9]) - 4, LY(48, 34), &FONT_XS, "link", K_FAINT);
+            text_r(230, 48, &FONT_XS, LINK_NAME[p[TP_E4] % 9], K_DIM), text_r(230 - text_w(&FONT_XS, LINK_NAME[p[TP_E4] % 9]) - 4, 48, &FONT_XS, "link", K_FAINT);
     }
-    {   /* large type, Follow: "tracks that / follow" at the chips' left (the lines above taken) */
-        int side = LARGE && ui.page == P_SUB;
-        if (side)
-            cv_text(4, 60, F_CAP, "tracks that", K_DIM), cv_text(4, 69, F_CAP, src ? "follow:" : "follow", K_DIM);
-        else
-            cv_text(12, LY(70, 48), F_CAP, src ? "tracks that follow; the chords' in its colour" : "tracks that follow", K_DIM);
-    }
-    for (int i = 0; i < NTRK; i++) {
-        int32_t x = 12 + i * 27;
-        int m = proj.trk[i].par[TP_BRAIN] % NBM;
-        num_s((uint32_t)i + 1u, t);
-        if (src == i + 1) {                          /* the FOLLOW track: the chords come from it */
-            cv_round(x, LY(86, 63), LY(22, 18), LY(22, 18), 5, trk_ink(i));
-            text_c(x + LY(11, 9), LY(90, 64), LY(&FONT_B, &LFONT_B), t, K_BG);
-            continue;
-        }
-        if (m == BM_DIATONIC || m == BM_HARMONY)
-            cv_round(x, 86, 22, 22, 5, K_TEXT);
-        else if (m == BM_TRANSPOSE || m == BM_DEGREE)
-            cv_frame(x, 86, 22, 22, 5, K_TEXT, K_BG);
-        else
-            cv_frame(x, 86, 22, 22, 5, K_LINE, K_BG);
-        if (m >= BM_HARMONY)                          /* the harmony modes: a bar under the number */
-            cv_rect(x + 6, 104, 10, 2, m == BM_HARMONY ? K_BG : K_TEXT);
-        text_c(x + 11, 90, &FONT_B, t, m == BM_DIATONIC || m == BM_HARMONY ? K_BG : m ? K_TEXT : K_FAINT);
-    }
+    cv_text(12, 70, F_CAP, src ? "tracks that follow; the chords' in its colour" : "tracks that follow", K_DIM);
+    brain_chips(src, 86, 90);
     main_blit();
 }
 static void draw_punch(void)
@@ -6098,7 +6263,7 @@ static void draw_rayon_ops(void)
     int ro = p[TP_ROPS] % NRO, fb = p[TP_RFB];
     uint32_t h = hash_u(hash_u(2166136261u, 0xA9u), (uint32_t)trk | (uint32_t)ro << 4 | (uint32_t)p[TP_RRATIO] << 8 |
                                                     (uint32_t)(fb > 0) << 16 | (uint32_t)p[TP_E2] << 20);
-    int32_t bw = 40, bh = 16, rs = 20, cs = 60, ox = 50, oy = 8, bx[4], by[4];
+    int32_t bw = 40, bh = 16, rs = LY(20, 18), cs = LY(60, 44), ox = LY(50, 2), oy = LY(8, 6), bx[4], by[4];
     char rt[4][12], num[16], unit[6], cap[48];
     if (!begin_main(h))
         return;
@@ -6139,7 +6304,7 @@ static void draw_rayon_ops(void)
         text_c(bx[k] + bw / 2, by[k] + (bh - 12) / 2, &LFONT_XS, rt[k], car ? K_BG : K_DIM);
     }
     s_cat(cap, ro == RO_OFF ? "the pair alone" : ro == RO_STACK ? "3 and 4 move the modulator" : "a second pair beside it");
-    text_r(230, LY(100, 64), F_CAP, cap, K_DIM);
+    text_r(230, LY(100, 2), F_CAP, cap, K_DIM);
     main_blit();
 }
 /* tulle's Grain page (P_KMOD): a grain's window as its shape makes it (synth.c tl_win: its peak from the middle toward
@@ -6164,7 +6329,7 @@ static void draw_tulle_grain(void)
     {   /* ten grains as arrows: the backward ones by the knob's share */
         int back = (rv * 10 + 63) / 127;
         for (int k = 0; k < 10; k++)
-            text_c(36 + k * 18, LY(80, 74), &LFONT_XS, k < 10 - back ? ">" : "<", k < 10 - back ? K_DIM : K_NOW);
+            text_c(36 + k * 18, LY(80, 49), &LFONT_XS, k < 10 - back ? ">" : "<", k < 10 - back ? K_DIM : K_NOW);
     }
     s_cat(num_i((rv * 100 + 63) / 127, s_cat(t, sh < 20 ? "smooth, " : sh < 90 ? "sharper, " : "a pluck, ")), "% backwards");
     text_r(230, LY(100, 64), F_CAP, t, K_DIM);
@@ -6221,8 +6386,8 @@ static void draw_sub(void)
         draw_rayon_fall();
     else if (eg == EG_ACID)
         draw_acid_x();
-    else if (eg == EG_SAMPLE || eg == EG_MIDI || eg == EG_TULLE || eg == EG_LACE || eg == EG_TARTAN)
-        draw_engine();                           /* (the sample's loop page: the waveform, its loop marked; MIDI's
+    else if (eg == EG_SAMPLE || eg == EG_SLICE || eg == EG_MIDI || eg == EG_TULLE || eg == EG_LACE || eg == EG_TARTAN)
+        draw_engine();                           /* (the sample's Loop page: the waveform, its loop marked; Slices; MIDI's
                                                   * knobs 5..8: its eight bars) */
     else
         draw_knit_x();
@@ -6582,7 +6747,8 @@ static void draw_slot(int pg)
     const float k2 = (float)p[TP_SLOT[q][SL_K3]] / 127.0f, mix = (float)p[TP_SLOT[q][SL_MIX]] / 127.0f;
     uint32_t h = hash_u(hash_u(2166136261u, 0xC4u + (uint32_t)q),
                         (uint32_t)(trk + 1) | (uint32_t)ef << 5 | (uint32_t)drum << 10);
-    int32_t x0 = 128, y0 = 8, w = 100, hh = 96, cy = y0 + hh / 2;
+    int32_t x0 = 128, y0 = LY(8, 4), w = 100, hh = LY(96, 56), cy = y0 + hh / 2;   /* (large type: above the line that
+                                                      * says what it does) */
     char t[64];
     for (int j = SL_K1; j <= SL_X1; j++)
         h = hash_u(h, p[TP_SLOT[q][j]]);
@@ -6597,11 +6763,11 @@ static void draw_slot(int pg)
     s_cat(t, EFX[ef].name);
     t[0] = (char)(t[0] - 32);                        /* (its name a title: "Reverb") */
     cv_text(12, 4, &FONT_L, t, K_TEXT);
-    if (nomem && LARGE)                              /* (large type: no room at the foot; the note in the line that
-                                                      * says what the effect does) */
-        cv_text(12, 40, &FONT_XS, "not playing: memory full", K_TEXT);
+    if (nomem && LARGE)                              /* (large type: the line at the foot, across the band, is what it
+                                                      * does or this note; where it is, small above it) */
+        cv_text(12, 62, &FONT_XS, "not playing: memory full", K_TEXT);
     else if (ef != EF_REVERB)
-        cv_text(12, 40, &FONT_XS, ABOUT[ef], K_DIM);
+        cv_text(12, LY(40, 62), &FONT_XS, ABOUT[ef], K_DIM);
     else {                                           /* "Reverb · hall": its type under its name */
         cv_round(12, 36 + FONT_B.h / 2, 4, 4, 2, K_DIM);
         cv_text(20, 36, &FONT_B, RV_NAME[p[TP_SLOT[q][SL_X1]] % NRV], K_TEXT);
@@ -6613,7 +6779,7 @@ static void draw_slot(int pg)
     else
         s_cat(s_cat(s_cat(t, drum && !q ? "on all of " : "after "), TRACK_NAME[trk]),
               q ? "'s insert 1" : drum ? "'s keys" : "'s filter");
-    cv_text(12, 56, &FONT_XS, t, K_DIM);
+    cv_text(12, LY(56, ef == EF_REVERB && !nomem ? 64 : 42), F_CAP, t, K_DIM);
     if (efx_is_char(ef) || ef == EF_OFF) {           /* the curve, the dry one faint behind */
         const int pt = ef == EF_TILT || ef == EF_CRUSH || ef == EF_RING || ef == EF_SAMPLER;
         float ys[101], ds[101];
@@ -7270,18 +7436,18 @@ static void setup_row(int32_t y, const char *name, const char *val)
 static void draw_glfo(void)
 {
     const uint8_t *g = proj.trk[AUX_BRAIN].par;
-    int sh = g[TP_LTYPE] % (NGS + 1), now = (int)(engine_glfo_now() * 24.0f), route = (int)glfo_route();
+    int sh = g[TP_LTYPE] % (NGS + 1), now = (int)(engine_glfo_now() * (float)LY(24, 18)), route = (int)glfo_route();
     uint32_t h = hash_u(hash_u(2166136261u, 0x6F0u), (uint32_t)sh | (uint32_t)route << 4 | (uint32_t)g[TP_LDEST] << 12 |
                                            (uint32_t)(now + 32) << 16 | (uint32_t)g[TP_LAMT] << 24);
     h = hash_u(h, g[TP_P1]);
-    int32_t x0 = 16, w = 208, cy = 40;
+    const int32_t x0 = 16, w = 208, up = LY(0, 27), cy = 40 - up * 2 / 3;   /* (large type: the rows up) */
     pen_t pn = {0};
     char t[24];
     if (!begin_main(h))
         return;
     if (!sh) {
-        text_c(120, 24, &FONT_B, "the shared LFO is off", K_TEXT);
-        text_c(120, 50, &FONT_S, "turn KNOB 1 to pick a shape", K_DIM);
+        text_c(120, 24 - up / 2, &FONT_B, "the shared LFO is off", K_TEXT);
+        text_c(120, 50 - up / 2, LY(&FONT_S, F_CAP), "turn KNOB 1 to pick a shape", K_DIM);
     } else {
         cv_rect(x0, cy, w, 1, K_LINE);
         for (int i = 0; i <= 52; i++) {           /* (the random shape: a few steps, as it holds a value a cycle) */
@@ -7294,22 +7460,22 @@ static void draw_glfo(void)
             case GS_RANDOM: v = (float)((i / 13 * 5 + 3) % 7 - 3) / 3.0f; break;
             default: v = fm_sin_turns(ph); break;
             }
-            pen_to(&pn, (float)x0 + ph * (float)w, (float)cy - v * 24.0f, K_NOW);
+            pen_to(&pn, (float)x0 + ph * (float)w, (float)cy - v * (float)(24 - up / 4), K_NOW);
         }
         cv_round(x0 + w + 4, cy - now - 3, 6, 6, 3, K_TEXT);   /* (where it is now, at the right) */
         s_cat(s_cat(t, "moves "), GLFO_DEST[g[TP_LDEST] % NGD]);
-        cv_text(16, 72, &FONT_XS, t, K_DIM);
+        cv_text(16, 72 - up, F_CAP, t, K_DIM);
         {                                         /* (on a kit: the sound it moves) */
             int ks = g[TP_P1];
             char kt[24];
             s_cat(s_cat(kt, "kits: "), ks >= 1 && ks <= NDRUM ? DL_SOUND_NAME[ks - 1] : "every sound");
-            text_r(224, 72, &FONT_XS, kt, K_DIM);
+            text_r(224, 72 - up, F_CAP, kt, K_DIM);
         }
     }
     for (int i = 0; i < NTRK; i++) {             /* the tracks it moves: black keys 1-8 */
         int32_t x = 16 + i * 26, on = route >> i & 1;
-        cv_round(x, 90, 22, 16, 4, on ? trk_ink(i) : K_PANEL);
-        text_c(x + 11, 92, &FONT_XS, TRACK_NAME[i], on ? K_BG : K_DIM);
+        cv_round(x, 90 - up, 22, 16, 4, on ? trk_ink(i) : K_PANEL);
+        text_c(x + 11, 92 - up, F_CAP, TRACK_NAME[i], on ? K_BG : K_DIM);
     }
     main_blit();
 }
@@ -7417,7 +7583,7 @@ static void draw_rec_strip(void)
 static void ink_follow(void)                         /* another track: its ink, every band drawn again */
 {
     int trk = sel_trk();
-    const bands_t *b = &BANDS[!loom_type(large_type()) ? 0     /* (large type: its faces there, gfx_loom.c) */
+    const bands_t *b = &BANDS[!loom_type(large_type()) ? 0     /* (gfx_loom.c) */
                               : steps_page(ui.page) && is_seqt(trk) && trk != AUX_WEAVE ? 2 : 1];
     theme = THEME_OF_PROJ();
     if (k_th == theme && k_now == trk_ink(trk) && band == b)
@@ -7426,6 +7592,7 @@ static void ink_follow(void)                         /* another track: its ink, 
                                                       * bands too */
         lcd_fill(0, 0, 240, 240, K_BG);
     band = b;
+    large_on = band != &BANDS[0];
     k_th = theme;
     k_now = trk_ink(trk);
     k_tint = trk_tint(trk);
@@ -7474,8 +7641,8 @@ static void draw_weave(void)
         main_blit();
         return;
     }
-    num_s((uint32_t)cur_pat(trk) + 1u, s_cat(s_cat(an, TRACK_NAME[trk]), " P"));   /* "T2 P1", "T1 P3" */
-    num_s((uint32_t)wv_pat(trk) + 1u, s_cat(s_cat(bn, TRACK_NAME[f - 1]), " P"));
+    trk_pat(an, trk, cur_pat(trk));   /* "T2 P1", "T1 P3" */
+    trk_pat(bn, f - 1, wv_pat(trk));
     s_cat(s_cat(s_cat(t, bn), " woven into "), an);   /* "T1 P3 woven into T2 P1": T2 changes, T1 plays as it was */
     if (!LARGE)                                      /* (large type: the header and the knobs say it) */
         cv_text(8, 2, &FONT_B, t, K_TEXT);
@@ -7534,7 +7701,7 @@ static void draw_weave_play(void)
             if (t == f - 1)
                 num_s((uint32_t)wv_pat(t) + 1u, s_cat(wt, "+P"));
             else
-                num_s((uint32_t)wv_pat(t) + 1u, s_cat(s_cat(s_cat(wt, "+"), TRACK_NAME[f - 1]), " P"));
+                trk_pat(s_cat(wt, "+"), f - 1, wv_pat(t));
             text_c(x + 21, LY(y + 18, y + 17), F_CAP, wt, lit ? K_BG : K_DIM);
             if (!LARGE)
                 text_c(x + 21, y + 29, &FONT_XS, WEAVE_NAME[wv_rule(t)], lit ? K_BG : K_DIM);

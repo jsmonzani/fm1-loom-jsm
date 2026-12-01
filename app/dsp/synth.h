@@ -13,6 +13,7 @@
 #pragma once
 #include <stdint.h>
 #include "efx.h"
+#include "sample.h"
 
 #define SY_SR 44100.0f
 #define NTRK 8                        /* instrument tracks (seq/pattern.h agrees) */
@@ -25,9 +26,10 @@
 /* the engines (2026-10-19: knit the subtractive voice, rayon FM, jacquard the wavetables, bellows the organ; weft,
  * stack, sync, swarm, brocade, gingham and tines gone); the kit (EG_DRUMLINE) is the drum engine, EG_SAMPLE plays a
  * sample of the bank (dsp/sample.h) pitched by the note: sample, start, length, mode (one-shot,
- * loop, reverse, pingpong). EG_SLICE plays a loop (a break) cut into even slices, a note picking one:
- * sample, slices (4, 8, 16, 32: TP_E2 0..3), pitch (+-24 semitones about 64, TP_E3 40..88), gate (how much of
- * the slice plays). The note at the sample's root plays slice 1, the next note slice 2 ..., wrapping:
+ * loop, reverse, pingpong). EG_SLICE plays a loop (a break) cut into even slices or at its own points, a
+ * note picking one: sample, slices (4, 8, 16, 32, custom: TP_E2 0..4; custom is the sample's own points, 8 even slices
+ * if it has none, and only the knob or its lock selects it), pitch (+-24 semitones about 64, TP_E3
+ * 40..88), gate (how much of the slice plays). The note at the sample's root plays slice 1, the next note slice 2 ..., wrapping:
  * slice = (note - root) mod slices. A sample that states its bars (sample.h smp_t.bars) plays at the
  * tempo (its bars last as many bars of the song), the pitch knob on top; one that does not, at its own rate */
 /* EG_MIDI plays nothing here: the track's notes go out on its own channel (always: its MIDI OUT does not apply),
@@ -89,8 +91,15 @@ void tartan_voices(const uint8_t *par, float *semis, float *lvl, float *pan);   
 static inline int eg_synth(int e) { return e >= 0 && e < NENGINE && e != EG_DRUMLINE && e != EG_MIDI; }   /* a voice
                                                                                                          * engine */
 enum { SM_ONESHOT, SM_LOOP, SM_REVERSE, SM_PINGPONG, NSM };   /* the sample engine's modes (TP_E4) */
-#define SL_NCOUNT 4                                  /* the slice engine's counts: 4 << TP_E2 */
-static inline int sl_count(int v) { return 4 << (v < 0 ? 0 : v >= SL_NCOUNT ? SL_NCOUNT - 1 : v); }
+#define SL_CUSTOM 4                                  /* TP_E2: the sample's own points (none: SL_NONE even slices) */
+#define SL_NCOUNT 5                                  /* the slice engine's choices: 4 << TP_E2, then custom */
+#define SL_NONE 8
+static inline int sl_count(int v) { return 4 << (v < 0 ? 0 : v >= SL_CUSTOM ? SL_CUSTOM - 1 : v); }   /* the even ones
+                                                      * (a leftover value above custom: 32) */
+static inline int sl_slices(smp_pts_t pt, int v)   /* how many slices at this choice, pt its points at custom */
+{
+    return v != SL_CUSTOM ? sl_count(v) : pt.n ? (int)pt.n : SL_NONE;
+}
 extern const char *const EG_NAME[NENGINE];         /* "knit", "rayon", ... "slice", "kit" */
 extern const char *const EG_KNOB[NENGINE][4];      /* each engine's four knob names */
 
@@ -304,6 +313,8 @@ typedef struct {
     const char *const *names;         /* PK_NAMES */
 } tp_info_t;
 const tp_info_t *tp_info(int p, int engine);        /* engine: the track's (TP_E1..E4 names depend on it) */
+int tp_auto_hi(int p, int engine);                  /* the top an LFO's range, a MOD lane's and a leftover lock's value
+                                                     * keep: the parameter's hi, but slices' is 32 (never custom) */
 void tp_text(int p, int v, int engine, char *num, char *unit);   /* the value as the screen shows it (<= 11, <= 4) */
 /* the same, knowing the whole track: the player's knobs (TP_P1..P4) and the LFO's fields (TP_LAMT, TP_LDEST,
  * TP_LX) take their names, ranges and kinds from TP_PLAYER / TP_LTYPE */
@@ -320,6 +331,11 @@ float slot_picture(const uint8_t *par, int q, int mix, float u);
 void organ_bars(const uint8_t *par, float bars[6]);
 /* jacquard's table t (0..8) at scan 0..1 and phase 0..1, -1..1, as a voice reads it (the engine's picture) */
 float wt_value(int t, float scan, float ph);
+/* its nine tables, read in place from the resource region: synth_wt_len bytes, set by the app; 0 while they are missing
+ * (a sine that scan turns into a triangle plays instead). wt_missing: table t is one of them, and they are */
+extern const int8_t *volatile synth_wt;
+extern const uint32_t synth_wt_len;
+int wt_missing(int t);
 #define WT_FRAMES 8                               /* (wavetables.h's WT_NFRAME) */
 /* a track's level (TP_LEVEL) as a gain: a fader's law, cubic (60 dB over 0..100: half way -18 dB), 100 = 0 dB,
  * 127 = +6.2 dB, 0 = off. The drums and the FX returns take it as is; the synth's voices with 100/127 under it
@@ -451,6 +467,17 @@ int synth_voices_used(const synth_t *s);
 /* the slice engine's newest playing voice on a track (the picture): its slice (0-based) and the position in
  * the sample; 0 when none plays. Called from the main loop: a racy read of the voices, for the screen only */
 int synth_slice_now(const synth_t *s, int trk, int *slice, int32_t *pos);
+/* the same, with its sample and where what it plays starts and ends (a, b): an edit since may have given the slice
+ * another number, or cut it elsewhere */
+typedef struct { int smp; int32_t pos, a, b; } synth_slice_t;
+#ifdef PLAT_HOST
+int synth_held(const synth_t *s);                 /* the voices whose key is down (the simulator's) */
+#endif
+int synth_slice_at(const synth_t *s, int trk, synth_slice_t *q);
+extern const uint8_t *synth_cuts[NTRK + 1];           /* each track's own slice points (sample.h cuts_t: a lane's values), 0
+                                                    * none (the last always: no track's). Changed, and what they point at, only
+                                                    * while no render runs on either core (cuts.c); a voice reads them as it
+                                                    * starts a slice */
 /* tulle's grains sounding on a track (the picture): each one's place in the sample and its level now (its window times
  * the voice's envelope, 0..255), at most max; how many */
 int synth_tulle_grains(const synth_t *s, int trk, int32_t *pos, uint8_t *lvl, int max);

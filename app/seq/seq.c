@@ -1232,6 +1232,10 @@ static int mod_owner(const seq_t *s, int trk, int param)
 #define RT_MOD 0x80u                  /* lane_rt_t trk: a MOD lane's runtime (the rest its target's track) */
 static void lock_put(seq_t *s, int t, const lane_t *l, lane_rt_t *r, int v, const seq_sink_t *o)
 {
+    if (v == SL_CUSTOM && l->param == TP_E2 && is_slice(s, l->trk & (LANE_MOD - 1u)) &&
+        (l->trk >= LANE_MOD || (r->ramp && r->from != v && r->to != v)))
+        v = SL_CUSTOM - 1;            /* (slices: custom only from a step's own lock. A lane left from another engine's
+                                       * knob, a MOD lane or a ramp passing custom's value: 32, as it was) */
     if (r->applied == v)
         return;
     r->applied = (uint8_t)v;
@@ -1254,6 +1258,10 @@ static void lane_forget(seq_t *s, lane_rt_t *r, const seq_sink_t *o)
             o->lock(o->ctx, t, r->param, LOCK_NONE);
     }
 }
+
+/* r's lane is gone: cleared, its slot reused, or a track's slice points (with the old lane's generation when another
+ * project was loaded) */
+static int lane_gone(const lane_t *l, const lane_rt_t *r) { return !l->used || r->gen != l->gen || lane_is_cuts(l); }
 
 static void apply_locks(seq_t *s, int t, int p, uint32_t L, const seq_sink_t *o)
 {
@@ -1322,7 +1330,7 @@ static void locks_tick(seq_t *s, uint32_t k, const seq_sink_t *o)
         if (!r->ramp && r->applied == LOCK_NONE)
             continue;                 /* (at rest: forgetting it, or a ramp, would do nothing) */
         l = &s->P->lane[i];
-        if (!l->used || r->gen != l->gen) {
+        if (lane_gone(l, r)) {
             lane_forget(s, r, o);
             continue;
         }
@@ -1355,7 +1363,7 @@ static void locks_release(seq_t *s, const seq_sink_t *o)
     for (i = 0; i < NLANE; i++) {
         lane_rt_t *r = &s->lrt[i];
         const lane_t *l = &s->P->lane[i];
-        if (l->used && r->gen == l->gen) {
+        if (!lane_gone(l, r)) {
             r->ramp = 0;
             lock_put(s, l->trk, l, r, LOCK_NONE, o);
         } else
@@ -2918,19 +2926,24 @@ static void step_roll_fire(seq_t *s, int t, const seq_sink_t *o)
         pl->sroll_to_next = carry + L / 63u * (uint32_t)roll;
 }
 
+/* the keys down of a player that plays them itself (off, random: the others' notes are in sounding[]) let go: each the
+ * note its press played, whatever the conductor plays now */
+static void keys_direct_off(seq_t *s, int t, int player, const seq_sink_t *o)
+{
+    if (player == PL_OFF || player == PL_RAND)
+        for (int n = 0; n < 128; n++)
+            if (s->player[t].phys[n >> 5] >> (n & 31) & 1u)
+                player_note_off(s, t, s->heard[n & 31], TAG_KEY | (uint32_t)n, o);
+}
 /* a track's player changed (or its latch turned off, no key down) while its notes sound: they go */
 static void players_follow_par(seq_t *s, const seq_sink_t *o)
 {
-    int t, w, i;
+    int t;
     for (t = 0; t < NTRK; t++) {
         player_t *pl = &s->player[t];
         int ty = s->par[t][TP_PLAYER], la = s->par[t][TP_P4] != 0;
         if (ty != pl->type_seen) {
-            if (pl->type_seen == PL_OFF)  /* direct keys: their notes */
-                for (w = 0; w < 4; w++)
-                    for (i = 0; i < 32; i++)
-                        if (pl->phys[w] >> i & 1u)
-                            player_note_off(s, t, w * 32 + i, TAG_KEY | (uint32_t)(w * 32 + i), o);
+            keys_direct_off(s, t, pl->type_seen, o);
             sounding_off(s, t, o);
             arp_stop(s, t, o);
             pl->nsroll = 0;
@@ -3175,7 +3188,10 @@ static void key_in(seq_t *s, int t, int note, int on, int vel, int raw, const se
         rec_count_in(s, t, note, vel);
     } else if (!on)
         rec_key_off(s, t, note);      /* (a no-op unless the key was recorded) */
-    if (is_drum(s, t)) {              /* a sound is held while its key is down */
+    if (on ? is_drum(s, t) : !(pl->phys[note >> 5] >> (note & 31) & 1u) &&
+                             (is_drum(s, t) || (note <= NDRUM && pl->drums_down >> (note - 1) & 1u))) {
+                                      /* a sound is held while its key is down, and let go as it was pressed: a kit's
+                                       * key after its engine turned synth here, a synth's after it turned kit below */
         if (note > NDRUM)
             return;
         if (on) {
@@ -3191,6 +3207,10 @@ static void key_in(seq_t *s, int t, int note, int on, int vel, int raw, const se
     }
     phys_set(pl->phys, &pl->nphys, note, on);
     shifted = raw ? note : clamp_note(brain_note(s, t, note));
+    if (on && !s->quiet)
+        s->heard[note & 31] = (uint8_t)shifted;
+    else if (!on && !s->quiet)        /* (its MIDI note's off: the one its press sent) */
+        shifted = s->heard[note & 31];
     switch (player) {
     case PL_ARP:
         if (on) {
@@ -3256,11 +3276,7 @@ static void keys_all_off(seq_t *s, int t, const seq_sink_t *o)
             midi_off(s, t, GM_DRUM[i], o);
         }
     pl->drums_down = 0;
-    if (s->par[t][TP_PLAYER] == PL_OFF)   /* direct keys: their notes; a player's notes are in sounding[] */
-        for (w = 0; w < 4; w++)
-            for (i = 0; i < 32; i++)
-                if (pl->phys[w] >> i & 1u)
-                    player_note_off(s, t, w * 32 + i, TAG_KEY | (uint32_t)(w * 32 + i), o);
+    keys_direct_off(s, t, s->par[t][TP_PLAYER], o);
     for (w = 0; w < 4; w++)
         pl->phys[w] = 0;
     pl->nphys = 0;
