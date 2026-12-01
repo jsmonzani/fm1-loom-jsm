@@ -419,7 +419,9 @@ static int loom_type(int large)                      /* -> large type on */
 
 /* from here on, the app draws with these */
 #define felucca_font_t loom_font_t
-#define FONT_XS (*lt_xs)
+//JSM change
+///#define FONT_XS (*lt_xs) 
+#define FONT_XS (*lt_s) 
 #define FONT_S (*lt_s)
 #define FONT_B (*lt_b)
 #define FONT_M (*lt_m)

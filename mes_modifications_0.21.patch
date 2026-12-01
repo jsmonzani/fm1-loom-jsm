@@ -1,0 +1,223 @@
+diff --git a/app/dsp/synth.c b/app/dsp/synth.c
+index 6e38755..03929f3 100644
+--- a/app/dsp/synth.c
++++ b/app/dsp/synth.c
+@@ -68,8 +68,11 @@ static inline float glide_to(float from, float to)
+ /* ------------------------------------------------------------------ names --- */
+ const char *const RL_NAME[NRL] = {"bass", "lead", "pad", "keys", "pluck", "bell", "stab", "strings", "brass", "voice",
+                                   "chord", "fx", "drum", "loop"};
+-const char *const EG_NAME[NENGINE] = {"knit", "rayon", "jacquard", "bellows", "cane", "voile", "sample", "slice",
+-                                      "kit", "midi", "acid", "tulle", "lace", "tartan"};
++/*const char *const EG_NAME[NENGINE] = {"knit", "rayon", "jacquard", "bellows", "cane", "voile", "sample", "slice",
++                                      "kit", "midi", "acid", "tulle", "lace", "tartan"};*/
++// JSM
++const char *const EG_NAME[NENGINE] = {"analog", "fm", "wt", "organ", "physical", "voice", "sample", "slice",
++                                      "drum", "midi", "acid", "grains", "modal", "chords"};
+ const char *const EG_KNOB[NENGINE][4] = {
+     {"wave", "detune", "voices", "width"}, {"bright", "ratio", "edge", "tine"},     {"table", "scan", "bend", "ripple"},
+     {"stops", "pedal", "rotor", "rate"},   {"model", "timbre", "color", "damp"},   {"model", "timbre", "color", "breath"},
+diff --git a/app/gfx_loom.c b/app/gfx_loom.c
+index 677f2d2..3d530f4 100644
+--- a/app/gfx_loom.c
++++ b/app/gfx_loom.c
+@@ -419,7 +419,9 @@ static int loom_type(int large)                      /* -> large type on */
+ 
+ /* from here on, the app draws with these */
+ #define felucca_font_t loom_font_t
+-#define FONT_XS (*lt_xs)
++//JSM change
++///#define FONT_XS (*lt_xs) 
++#define FONT_XS (*lt_s) 
+ #define FONT_S (*lt_s)
+ #define FONT_B (*lt_b)
+ #define FONT_M (*lt_m)
+diff --git a/app/pages.c b/app/pages.c
+index cf74838..d2c167c 100644
+--- a/app/pages.c
++++ b/app/pages.c
+@@ -28,7 +28,7 @@ static const theme_t THEMES[] = {
+      {RGB(255, 150, 190), RGB(120, 240, 230), RGB(255, 200, 80), RGB(180, 240, 120), RGB(255, 170, 110),
+       RGB(210, 180, 255), RGB(240, 120, 120), RGB(200, 230, 200)}, 7, 11},
+     {"b/w", RGB(0, 0, 0), RGB(30, 30, 34), RGB(58, 58, 64), RGB(60, 60, 66), RGB(96, 96, 102),
+-     RGB(150, 150, 156), RGB(235, 235, 238), RGB(130, 130, 138), RGB(232, 44, 38), RGB(215, 215, 220),
++     /*RGB(150, 150, 156) JSM change dim, make it brighter*/ RGB(180,180,186), RGB(235, 235, 238), RGB(130, 130, 138), RGB(232, 44, 38), RGB(215, 215, 220),
+      {RGB(255, 92, 170), RGB(40, 204, 192), RGB(244, 200, 60), RGB(104, 152, 255), RGB(255, 136, 64),
+       RGB(110, 216, 110), RGB(178, 136, 255), RGB(214, 176, 136)}, 6, 9},
+ };
+@@ -335,7 +335,7 @@ enum { A_CLEAR_NOTES, A_CLEAR_LOCKS, A_CLEAR_BOTH, A_COPY_PAT, A_PASTE_PAT, A_RO
+                                                      * extras; A_GO_FX*: Sends' way to GLO's FX I, FX II) */
+ static const char *const ACTION_NAME[NACTIONS] = {
+     "CLEAR NOTES", "CLEAR LOCKS", "CLEAR NOTES AND LOCKS", "COPY PATTERN", "PASTE PATTERN", "ROTATE FORWARD",
+-    "ROTATE BACK", "DUPLICATE BAR", "ENGINE", "PRESET", "SCRAMBLE", "SAVE AS PRESET", "RESET SOUND", "FOLLOWS CONDUCTOR",
++    "ROTATE BACK", "DUPLICATE BAR", "ENGINE", "PRESET", "SCRAMBLE", "SAVE AS PRESET", "RESET SOUND", "WITH CONDUCTOR",
+     "INSERT SLOT", "DELETE SLOT", "CLEAR SONG", "PLAY SONG", "NEW PROJECT", "USB AUDIO", "CLEAR SCENE",
+     "ALL NOTES OFF", "EFFECT", "REMOVE", "COUNT-IN", "PLAY MODE", "FILTER TYPE", "HIGH-PASS", "LOW-PASS",
+     "TO FX II", "KEEP AS PATTERN", "THEME", "PUMP BY", "RELEASE", "ACCENT", "MASTER LEVEL", "SCENES SWITCH", "SAVE TO", "AUTOSAVE",
+@@ -2460,30 +2460,32 @@ static void knob_bar(const knob_t *k, int32_t x, int32_t w, int32_t y, int hot)
+ }
+ static void knob_large(int32_t cx, const knob_t *k, int hot, uint16_t vc)
+ {
++    // JSM NO S or XS allowed for the label
+     char nm[24], a[24];
+     const char *v = k->val;
+     uint32_t i, sp;
+     int32_t w;
+     for (i = 0; k->name[i] && i < sizeof nm - 1u; i++)
+-        nm[i] = (char)(k->name[i] >= 'A' && k->name[i] <= 'Z' ? k->name[i] + 32 : k->name[i]);
++        // nm[i] = (char)(k->name[i] >= 'A' && k->name[i] <= 'Z' ? k->name[i] + 32 : k->name[i]);
++        nm[i] = (char)(k->name[i] >= 'a' && k->name[i] <= 'z' ? k->name[i] - 32 : k->name[i]); // JSM all caps rather than all low
+     nm[i] = 0;
+-    if (i > 2 && nm[i - 1] == '%' && nm[i - 2] == ' ' && text_w(&FONT_XS, nm) > KL_LW - 2)
++    if (i > 2 && nm[i - 1] == '%' && nm[i - 2] == ' ' && text_w(/*&FONT_XS*/ &FONT_M, nm) > KL_LW - 2)
+         nm[i - 2] = 0;                               /* ("rhythm %": the value says the %) */
+-    if (text_w(&FONT_XS, nm) > KL_LW - 2 && s_len(nm) > 4) {   /* a few pixels too wide: the letters 1 px closer */
++    if (text_w(/*&FONT_XS*/ &FONT_M, nm) > KL_LW - 2 && s_len(nm) > 4) {   /* a few pixels too wide: the letters 1 px closer */
+         loom_track = 1;
+-        if (text_w(&FONT_XS, nm) > KL_LW - 2)
++        if (text_w(/*&FONT_XS*/ &FONT_M, nm) > KL_LW - 2)
+             loom_track = 0;
+     }
+-    if (text_w(&FONT_XS, nm) <= KL_LW - 2) {
+-        text_c(cx, cap_y(1, 22, &FONT_XS), &FONT_XS, nm, hot ? K_TEXT : K_DIM);
++    if (text_w(/*&FONT_XS*/ &FONT_M, nm) <= KL_LW - 2) {
++        text_c(cx, cap_y(1, 22, /*&FONT_XS*/ &FONT_M), /*&FONT_XS*/ &FONT_M, nm, hot ? K_TEXT : K_DIM);
+         loom_track = 0;
+     }
+     else if (nm[sp = (uint32_t)s_find_sp(nm)]) {
+         nm[sp] = 0;
+-        text_c(cx, 0, &LFONT_S, nm, hot ? K_TEXT : K_DIM);
+-        text_c(cx, 12, &LFONT_S, nm + sp + 1, hot ? K_TEXT : K_DIM);
++        text_c(cx, 0, &LFONT_M /*&LFONT_S*/, nm, hot ? K_TEXT : K_DIM);
++        text_c(cx, 12, &LFONT_M /*&LFONT_S*/, nm + sp + 1, hot ? K_TEXT : K_DIM);
+     } else
+-        text_fit(cx - (text_w(&LFONT_S, nm) < KL_LW ? text_w(&LFONT_S, nm) : KL_LW) / 2, cap_y(1, 22, &LFONT_S), &LFONT_S,
++        text_fit(cx - (text_w(&LFONT_M /*&LFONT_S*/, nm) < KL_LW ? text_w(&LFONT_M /*&LFONT_S*/, nm) : KL_LW) / 2, cap_y(1, 22, &LFONT_M /*&LFONT_S*/), &LFONT_M /*&LFONT_S*/,
+                  nm, KL_LW, hot ? K_TEXT : K_DIM);
+     sp = (uint32_t)s_find_sp(v);
+     for (i = 0; i < sp && i < sizeof a - 1u; i++)
+@@ -2697,6 +2699,25 @@ static void draw_tag(void)
+     int big = LARGE, st = big && steps_page(ui.page) && is_seqt(sel_trk()) && sel_trk() != AUX_WEAVE;
+     char nm[NAME_LEN + 2], hd[48];
+     int nb = 0, pb = -1;
++    // JSM ---- draw the line and the circles
++    h = hash_u(2166136261u, ui.page | (uint32_t)n << 8 | (uint32_t)big << 7);
++    if (h == ui.sig[3])
++        return;
++    ui.sig[3] = h;
++
++    cv_begin(240, TAG_H, K_BG);
++    if (n > 1) {
++        r -= n * 9 - 3;
++        for (int i = 0; i < n; i++)
++            cv_round(r + i * 9, big ? 9 : 3, 6, 6, 3, i == d ? K_TEXT : K_LINE);
++        r -= 8;
++    }
++    if (r - 8 >= 24)
++        cv_rect(8, big ? 12 : 6, r - 8, 1, K_LINE);
++    cv_blit(0, TAG_Y);
++    return;
++    //JSM ---    
++
+     page_tag(t);
+     h = hash_s(hash_u(2166136261u, ui.page | (uint32_t)n << 8 | (uint32_t)big << 7), t);
+     if (big && ui.page == P_ARRANGE) {               /* (the scenes there: which, cued, their use) */
+@@ -5431,7 +5452,8 @@ static void pic_tulle(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8_
+         smp_none(x0 + w / 2, cy, idx);
+         return;
+     }
+-    {
++    // JSM
++    /*{
+         int ms = (int)(10.0f * fm_exp2f((float)p[TP_X1] * (5.643856f / 127.0f)) + 0.5f);
+         int gs = (int)(2.0f * fm_exp2f((float)p[TP_X2] * (4.906891f / 127.0f)) + 0.5f);
+         e = s_cat(t, sm->name);
+@@ -5439,7 +5461,7 @@ static void pic_tulle(int32_t x0, int32_t y0, int32_t w, int32_t h, const uint8_
+         e = s_cat(num_i(gs, t), " a second, ");
+         s_cat(num_i(ms, e), " ms");
+         text_r(x0 + w, y0 + 2, &FONT_XS, t, K_DIM);
+-    }
++    }*/
+     smp_columns(idx, sm, SLV_W, 0);
+     {
+         float n = (float)sm->n, pos = (float)p[TP_E2] * (1.0f / 127.0f), spr = (float)p[TP_E3] * (0.5f / 127.0f);
+@@ -5793,8 +5815,9 @@ static void draw_engine(void)
+                                  (uint32_t)p[TP_O2WAVE] << 24), (uint32_t)p[TP_O2SHAPE] | (uint32_t)(ui.page == P_OSC2) << 8);
+     h = hash_s(h, proj.trk[trk].name);
+     if (!begin_main(h))
+-        return;
+-    const int32_t nx = cv_text(10, 2, &FONT_B, EG_NAME[eg], K_TEXT);
++        return; 
++    //const int32_t nx = cv_text(10, 2, &FONT_B, EG_NAME[eg], K_TEXT);
++    const int32_t nx = 0; // JSM don't display engine name
+     if (eg == EG_KNIT) {                             /* the page's oscillator: osc 1, or osc 2's tuning */
+         char t[24], *e = t;
+         int st = clampi((int)p[TP_X1] - 64, -24, 24), ct = (int)p[TP_O2FINE] - 64;
+@@ -5811,18 +5834,21 @@ static void draw_engine(void)
+             if (ct)
+                 s_cat(num_i(ct, s_cat(e, ct > 0 ? ", +" : ", ")), " ct");
+         }
+-        cv_text(50, 6, &FONT_S, t, K_DIM);
++        //JSM cv_text(50, 6, &FONT_S, t, K_DIM);
++        cv_text(10, 3, &FONT_S, t, K_DIM);
+     }
+     if (eg == EG_TARTAN)                             /* its chord */
+         cv_text(LY(56, nx + 8), 6, &FONT_S, tp_info(TP_E1, EG_TARTAN)->names[p[TP_E1] % TT_NCHORD], K_DIM);
+     if (eg == EG_LACE) {                             /* what sets it ringing */
+         static const char *const EX[3] = {"struck", "blown", "bowed"};
+-        cv_text(50, 6, &FONT_S, EX[p[TP_X1] % 3], K_DIM);
++        //JSM cv_text(50, 6, &FONT_S, EX[p[TP_X1] % 3], K_DIM);
++        cv_text(10, 3, &FONT_S, EX[p[TP_X1] % 3], K_DIM);
+     }
+     if (eg == EG_MIDI) {                             /* where its notes and CCs go */
+         char ch[16];
+         num_s((uint32_t)trk + 1u, s_cat(ch, "channel "));
+-        cv_text(60, 6, &FONT_S, ch, K_DIM);
++        //JSM cv_text(60, 6, &FONT_S, ch, K_DIM);
++        cv_text(10, 3, &FONT_S, ch, K_DIM);
+     }
+     {
+         char nm[NAME_LEN + 1];
+@@ -6763,15 +6789,19 @@ static void draw_slot(int pg)
+     s_cat(t, EFX[ef].name);
+     t[0] = (char)(t[0] - 32);                        /* (its name a title: "Reverb") */
+     cv_text(12, 4, &FONT_L, t, K_TEXT);
+-    if (nomem && LARGE)                              /* (large type: the line at the foot, across the band, is what it
+-                                                      * does or this note; where it is, small above it) */
+-        cv_text(12, 62, &FONT_XS, "not playing: memory full", K_TEXT);
+-    else if (ef != EF_REVERB)
+-        cv_text(12, LY(40, 62), &FONT_XS, ABOUT[ef], K_DIM);
+-    else {                                           /* "Reverb · hall": its type under its name */
++    if (nomem && LARGE)                              /* (large type: no room at the foot; the note in the line that
++                                                      * says what the effect does) */
++        cv_text(12, 40, &FONT_XS, "not playing: memory full", K_TEXT);
++    else if (ef == EF_REVERB) { // JSM
++        cv_text(12, 36, &FONT_B, RV_NAME[p[TP_SLOT[q][SL_X1]] % NRV], K_TEXT); // Display reverb name
++    }
++    /*else if (ef != EF_REVERB)
++        cv_text(12, 40, &FONT_XS, ABOUT[ef], K_DIM);
++    else {                                           // "Reverb · hall": its type under its name 
+         cv_round(12, 36 + FONT_B.h / 2, 4, 4, 2, K_DIM);
+         cv_text(20, 36, &FONT_B, RV_NAME[p[TP_SLOT[q][SL_X1]] % NRV], K_TEXT);
+-    }
++    }*/
++
+     if (mst)
+         s_cat(t, "on the whole mix");
+     else if (send)
+@@ -6779,7 +6809,8 @@ static void draw_slot(int pg)
+     else
+         s_cat(s_cat(s_cat(t, drum && !q ? "on all of " : "after "), TRACK_NAME[trk]),
+               q ? "'s insert 1" : drum ? "'s keys" : "'s filter");
+-    cv_text(12, LY(56, ef == EF_REVERB && !nomem ? 64 : 42), F_CAP, t, K_DIM);
++    // JSM
++    // cv_text(12, LY(56, ef == EF_REVERB && !nomem ? 64 : 42), F_CAP, t, K_DIM);
+     if (efx_is_char(ef) || ef == EF_OFF) {           /* the curve, the dry one faint behind */
+         const int pt = ef == EF_TILT || ef == EF_CRUSH || ef == EF_RING || ef == EF_SAMPLER;
+         float ys[101], ds[101];
+diff --git a/base b/base
+index 0a31f39..86c494f 160000
+--- a/base
++++ b/base
+@@ -1 +1 @@
+-Subproject commit 0a31f39f6cf4d263e34debda6ebf03375c799ffb
++Subproject commit 86c494fa43faa3054d57ee921a1ea1c69842db2f
